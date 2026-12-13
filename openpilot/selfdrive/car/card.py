@@ -777,6 +777,9 @@ class Car:
             native.observedMonoTime >= preap_observation['pending_cancel_ns']):
           self._preap_cancel_echo_pending_ns = 0
         self._angle_aol_pending_since_ns = pending_since
+        if volkswagen_initial_wait:
+          # The arm has its own deadline. This timer keeps running, so it still ends a wait that expires.
+          native_reset = False
         if lost:
           fault_active = True
       if (angle_aol and native is not None and native.requestedLateral and native.lateralAllowed and
