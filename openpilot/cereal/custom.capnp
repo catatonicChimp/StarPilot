@@ -225,6 +225,8 @@ struct StarPilotCarState @0xf35cc4560bbf6ec2 {
   gmRegenGear @40 :Bool;
   toyotaDashGap @41 :UInt8;  # 0 unavailable, 1 far, 2 medium, 3 close
   toyotaRadarBrakeHold @42 :Bool;  # paired carState is in the brake-only Prius radar hold
+  stockAccLeadIndex @43 :UInt16;  # VW MQB gateway: radar's own ACC_02.ACC_Abstandsindex, 0 = no radar target
+  stockAccFollowAccel @44 :Float32;  # VW MQB gateway: radar's own ACC_07.ACC_Folgebeschl (m/s^2, 3.02 = inactive)
 
   struct ToyotaCruise {
     version @0 :UInt16;

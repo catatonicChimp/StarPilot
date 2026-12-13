@@ -181,7 +181,9 @@ class Controls:
     ] + (['aolAxisState', 'aolSafetyWire'] if self.aol_replay or self.ordinary_axis_ack_required else [])
     optional = list(
       dict.fromkeys(
-        self.longitudinal_inputs.optional_services + ['starpilotCarState', 'deviceState', 'autoSteeringLearning', 'starpilotSteeringTracking', 'pandaStates']
+        self.longitudinal_inputs.optional_services + ['starpilotCarState', 'deviceState', 'autoSteeringLearning', 'starpilotSteeringTracking', 'pandaStates'] +
+        (['radarState'] if self.CP.brand == 'volkswagen' else []) +
+        (['slcState'] if self.CP.brand == 'volkswagen' and self.CP.openpilotLongitudinalControl else [])
       )
     )
     if optional:
@@ -953,11 +955,23 @@ class Controls:
 
     hudControl = CC.hudControl
     hudControl.setSpeed = float(CS.vCruiseCluster * CV.KPH_TO_MS)
+    if self.CP.brand == 'volkswagen' and self.CP.openpilotLongitudinalControl and self.sm.seen['slcState']:
+      # Show the speed openpilot is holding: an accepted speed limit below the set speed caps the planner without
+      # changing the set speed, so the cluster kept showing the old set speed. slcState's effective cluster target is
+      # already in cluster units (limit + offset, or the driver's override). Display only.
+      slc = self.sm['slcState']
+      if slc.hasEffectiveClusterTarget and 0 < slc.effectiveClusterTarget < hudControl.setSpeed:
+        hudControl.setSpeed = float(slc.effectiveClusterTarget)
     hudControl.speedVisible = CC.enabled
     hudControl.lanesVisible = CC.enabled
     hudControl.leadVisible = self.sm['longitudinalPlan'].hasLead
     hudControl.leadVisible = self.longitudinal_inputs.lead_visible(hudControl.leadVisible)
     hudControl.leadDistanceBars = self.sm['selfdriveState'].personality.raw + 1
+    if self.CP.brand == 'volkswagen' and hudControl.leadVisible and self.sm.valid['radarState']:
+      # Display only (VW MQB cluster lead icon): openpilot's lead distance, engaged or not
+      lead_one = self.sm['radarState'].leadOne
+      if lead_one.present:
+        hudControl.leadDistance = float(lead_one.dRel)
     hudControl.visualAlert = self.sm['selfdriveState'].alertHudVisual
 
     if self.CP.carFingerprint in FROGGER_ANGLE_SIBLINGS | {SUBARU_CAR.SUBARU_LEGACY_2025}:
