@@ -37,6 +37,17 @@ def test_cruise_baseline_screen_toggle_and_normal_engagement_reset():
   assert owner.allowed_latch and owner.screen_override is None
 
 
+def test_controller_toggle_preserves_tesla_brake_and_native_rejection_checks():
+  owner = intent(brake=True)
+  for cs, fault, rejection in ((state(available=False, brake=True), False, 0),
+                               (state(available=False), True, 0),
+                               (state(available=False), False, 1),
+                               (state(available=False, press=True), False, 0)):
+    assert not owner.toggle_aol_from_controller(cs.as_reader(), standard_enabled=False, now_ns=2,
+                                               fault_active=fault, native_rejection_ns=rejection)
+    assert not owner.allowed_latch
+
+
 @pytest.mark.parametrize('field', ['doorOpen', 'steerFaultPermanent', 'steeringDisengage', 'accFaulted'])
 def test_fault_cannot_be_overridden_by_screen(field):
   owner = intent()
@@ -54,6 +65,20 @@ def test_brake_choice_frozen_and_live_settings_optout(brake_disengage):
   assert owner.allowed_latch is not brake_disengage
   owner.settings = replace(owner.settings, enabled=False)
   owner.update(state(press=True).as_reader(), now_ns=3)
+  assert not owner.allowed_latch
+
+
+def test_braked_cruise_off_keeps_only_existing_intent():
+  owner = intent()
+  owner.update(state(available=False, brake=True).as_reader())
+  assert not owner.allowed_latch
+  owner.update(state().as_reader())
+  assert owner.allowed_latch
+  owner.update(state(available=False, brake=True).as_reader())
+  assert owner.allowed_latch
+  owner.update(state(available=False).as_reader())
+  assert not owner.allowed_latch
+  owner.update(state().as_reader())
   assert not owner.allowed_latch
 
 
