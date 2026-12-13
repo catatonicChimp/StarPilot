@@ -229,7 +229,7 @@ class LeadIcon:
       self.position = LEAD_ICON_NOTCHES[self.notch]  # land on the notch, as the radar does
     return int(round(self.position))
 
-def create_acc_hud_control(packer, bus, acc_hud_status, set_speed, lead_distance, distance, speed_reached=False):
+def create_acc_hud_control(packer, bus, acc_hud_status, set_speed, lead_distance, distance, speed_reached=False, fcw_alert=False):
   values = {
     "ACC_Status_Anzeige": acc_hud_status,
     "ACC_Wunschgeschw_02": set_speed if set_speed < 250 else 327.36,
@@ -238,6 +238,7 @@ def create_acc_hud_control(packer, bus, acc_hud_status, set_speed, lead_distance
     "ACC_Gesetzte_Zeitluecke": distance + 2,
     "ACC_Display_Prio": 3,
     "ACC_Abstandsindex": lead_distance,
+    "ACC_Akustik_02": fcw_alert,
   }
 
   return packer.make_can_msg("ACC_02", bus, values)

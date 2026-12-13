@@ -213,6 +213,7 @@ class CarController(CarControllerBase):
 
       else:
         lead_distance = 0
+        fcw_alert = hud_control.visualAlert == VisualAlert.fcw
         lead_visible = hud_control.leadVisible and self.frame * DT_CTRL > 1.0  # Don't display lead until we know the scaling factor
         icon_position = self.lead_icon.update(hud_control.leadDistance if lead_visible else 0., CS.out.vEgo)
         if lead_visible:
@@ -230,7 +231,7 @@ class CarController(CarControllerBase):
                                                             CS.out.vEgo * CV.MS_TO_KPH, set_speed)
           hud_kwargs = {"speed_reached": self.set_speed_reached}
         can_sends.append(self.CCS.create_acc_hud_control(self.packer_pt, self.CAN.pt, acc_hud_status, set_speed,
-                                                         lead_distance, hud_control.leadDistanceBars, **hud_kwargs))
+                                                         lead_distance, hud_control.leadDistanceBars, fcw_alert=fcw_alert, **hud_kwargs))
 
     # **** Stock ACC Button Controls **************************************** #
 
