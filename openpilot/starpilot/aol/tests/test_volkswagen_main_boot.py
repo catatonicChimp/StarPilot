@@ -188,69 +188,176 @@ def test_main_on_during_permanent_fault_does_not_queue_automatic_rearm(alpha):
   assert not owner.allowed_latch
 
 
-def test_stock_mqb_main_rearm_waits_only_for_the_current_native_receipt():
-  from openpilot.cereal import messaging
-  from openpilot.starpilot.aol.tests.test_gm_held_native import Peers
-  from openpilot.starpilot.aol.transport_pause import TransportPauseFeedback
-  from openpilot.starpilot.aol.wire import PandaSlot, SafetyState, encode_safety
-  from openpilot.starpilot.car.volkswagen.aol import awaiting_initial_request, policy_for
+class StockWait:
+  """One stock MQB arm with a current native denial and the factory cruise-off event."""
 
-  fp = gen_empty_fingerprint()
-  fp[0][0xAD] = 8
-  cp = CarInterface.get_params(CAR.VOLKSWAGEN_ATLAS_MK1, fp, [], False, False, False)
-  policy = policy_for(cp)
-  cp.safetyConfigs[-1].safetyParam |= policy.safety_param_addition
-  cp.alternativeExperience |= policy.alternative_experience_addition
-  owner = VolkswagenStockCardIntent(cp, AolSettings(True, 5., 0, 0, (0, 0, 0), (0, 0, 0)))
-  cs = structs.CarState(canValid=True, vEgo=8., vEgoRaw=8., gearShifter=structs.CarState.GearShifter.drive)
+  def __init__(self, *, rearm):
+    from openpilot.cereal import messaging
+    from openpilot.starpilot.aol.transport_pause import TransportPauseFeedback
+    from openpilot.starpilot.aol.wire import PandaSlot, SafetyState, encode_safety
+    from openpilot.starpilot.car.volkswagen.aol import policy_for
+
+    fp = gen_empty_fingerprint()
+    fp[0][0xAD] = 8
+    self.cp = cp = CarInterface.get_params(CAR.VOLKSWAGEN_ATLAS_MK1, fp, [], False, False, False)
+    policy = policy_for(cp)
+    cp.safetyConfigs[-1].safetyParam |= policy.safety_param_addition
+    cp.alternativeExperience |= policy.alternative_experience_addition
+    self.owner = owner = VolkswagenStockCardIntent(cp, AolSettings(True, 5., 0, 0, (0, 0, 0), (0, 0, 0)))
+    self.cs = cs = structs.CarState(canValid=True, vEgo=8., vEgoRaw=8., gearShifter=structs.CarState.GearShifter.drive)
+    cs.cruiseState.available = True
+    self.arm = arm = 2_000_000_000
+    if rearm:
+      owner.update(cs, now_ns=arm - 300_000_000)
+      cs.cruiseState.available = False
+      owner.update(cs, now_ns=arm - 100_000_000)
+      assert not owner.allowed_latch
+      cs.cruiseState.available = True
+    owner.update(cs, now_ns=arm)
+    assert owner.allowed_latch
+
+    self.event = event = messaging.new_message('onroadEvents', 1, valid=True)
+    event.onroadEvents[0].name = 'pcmDisable'
+    event.onroadEvents[0].userDisable = True
+    self.axis = axis = messaging.new_message('aolAxisState', valid=True)
+    axis.aolAxisState.sessionId = axis.aolAxisState.faultSessionId = 'drive'
+    axis.aolAxisState.intentProducerSessionId = 'card'
+    axis.aolAxisState.sequence = 2
+    axis.aolAxisState.faultReason = 'none'
+    axis.aolAxisState.qualified = True
+    axis.aolAxisState.desiredLateral = True
+    self.health = health = messaging.new_message('pandaStates', 1, valid=True)
+    health.pandaStates[0].safetyModel = 'volkswagen'
+    health.pandaStates[0].safetyParam = 8
+    health.pandaStates[0].alternativeExperience = 32
+    self.wire = messaging.new_message('aolSafetyWire', 0, valid=True)
+    self.denial = lambda stamp: SafetyState(1, True, stamp, stamp + 200_000_000, 15, 8, False, False, True, False, 'board', 'drive',
+                                            stamp, (PandaSlot(0, 'board', 15, 8, 32),))
+    self.encode = encode_safety
+    self.feedback = feedback = TransportPauseFeedback(cp)
+    feedback.session, feedback.sequence, feedback.ever_lateral_active = 'drive', 1, rearm
+    feedback.signature = (None,) * 14 + ('card', 0)
+    self.at(110_000_000)
+
+  def at(self, elapsed_ns):
+    """Publish every source 2 ms before this frame."""
+    self.now = self.arm + elapsed_ns
+    stamp = self.now - 2_000_000
+    axis = self.axis.aolAxisState
+    axis.observedMonoTime = axis.faultEventMonoTime = stamp
+    axis.sourceCarStateMonoTime = stamp - 3_000_000
+    axis.validUntilMonoTime = stamp + 30_000_000
+    for message in (self.event, self.axis, self.health, self.wire):
+      message.logMonoTime = stamp
+    self.native = self.denial(stamp)
+    self.wire.aolSafetyWire = self.encode(self.native)
+    return self
+
+  def waiting(self):
+    from openpilot.starpilot.aol.tests.test_gm_held_native import Peers
+    from openpilot.starpilot.car.volkswagen.aol import awaiting_initial_request
+    return awaiting_initial_request(self.cp, self.cs, Peers([self.axis, self.event, self.health, self.wire]), self.native,
+      self.feedback, self.owner, now_ns=self.now, producer='card')
+
+  def observe_readiness(self):
+    from openpilot.starpilot.aol.tests.test_gm_held_native import Peers
+    self.owner.observe_startup_readiness(Peers([self.axis, self.event, self.health, self.wire]), self.cs, native=self.native,
+      panda_ready=True, now_ns=self.now, producer='card')
+
+
+@pytest.mark.parametrize('rearm', (False, True))
+def test_stock_mqb_arm_waits_only_for_the_current_native_receipt(rearm):
+  case = StockWait(rearm=rearm)
+  assert case.waiting()  # The republished cruise-off event is newer than this arm.
+  if rearm:
+    assert case.owner.intent_publication(case.cs, case.arm + 50_000_000)[-1] == case.arm + 250_000_000
+    assert case.owner.intent_publication(case.cs, case.arm + 250_000_000)[-1] == case.arm + 300_000_000
+  for name in ('buttonCancel', 'pedalPressed', 'wrongCarMode', 'doorOpen'):
+    case.event.onroadEvents[0].name = name
+    assert not case.waiting(), name
+  case.event.onroadEvents[0].name = 'pcmDisable'
+  for field in ('softDisable', 'immediateDisable'):
+    setattr(case.event.onroadEvents[0], field, True)
+    assert not case.waiting(), field
+    setattr(case.event.onroadEvents[0], field, False)
+  assert case.waiting()
+  # Cruise engaged and withdrew inside this arm: its cruise-off event is a real withdrawal.
+  case.cs.cruiseState.enabled = True
+  case.owner.update(case.cs, now_ns=case.now)
+  case.cs.cruiseState.enabled = False
+  assert not case.waiting()
+
+
+@pytest.mark.parametrize('rearm', (False, True))
+def test_stock_mqb_arm_expires_after_two_denied_panda_polls(rearm):
+  case = StockWait(rearm=rearm)
+  assert case.at(299_000_000).waiting()
+  assert case.at(300_000_000).waiting()
+  assert not case.at(300_000_001).waiting()
+  case.owner.update(case.cs, now_ns=case.now, native_rejection_ns=case.native.observedMonoTime)
+  assert not case.owner.allowed_latch
+  for elapsed in range(310, 1000, 10):  # A refused request is never repeated by itself.
+    case.owner.update(case.cs, now_ns=case.arm + elapsed * 1_000_000)
+    assert not case.owner.allowed_latch
+
+
+@pytest.mark.parametrize('rearm', (False, True))
+@pytest.mark.parametrize('newer', ('axis', 'event'))
+def test_stock_mqb_wait_tolerates_one_split_event_delivery(rearm, newer):
+  # SelfdriveD publishes the axis and its matching event as two messages.
+  case = StockWait(rearm=rearm)
+  def split(gap_ns):
+    case.axis.aolAxisState.faultEventMonoTime = case.axis.aolAxisState.observedMonoTime - (gap_ns if newer == 'event' else 0)
+    case.event.logMonoTime = case.axis.aolAxisState.observedMonoTime - (gap_ns if newer == 'axis' else 0)
+    return case.waiting()
+  assert split(10_000_000)
+  assert split(1_000_000_000)  # The older side may be the previous 1 Hz publication.
+  # The newer side must itself be current, so a lost peer cannot hold the wait open.
+  case.axis.aolAxisState.faultEventMonoTime = case.now - (60_000_000 if newer == 'event' else 40_000_000)
+  case.event.logMonoTime = case.now - (40_000_000 if newer == 'event' else 60_000_000)
+  assert not case.waiting()
+
+
+def test_stock_mqb_main_rearm_delayed_by_brake_gets_a_fresh_wait():
+  case = StockWait(rearm=False)
+  owner, cs = case.owner, case.cs
+  owner.update(cs, now_ns=case.now, native_rejection_ns=case.native.observedMonoTime)
+  assert not owner.allowed_latch
+  case.feedback.ever_lateral_active = True  # Steering may already have been active this drive.
+  cs.cruiseState.available, cs.brakePressed = False, True
+  owner.update(cs, now_ns=case.arm + 60_000_000_000)
   cs.cruiseState.available = True
-  arm = 2_000_000_000
-  owner.update(cs, now_ns=arm - 300_000_000)
+  for elapsed in (60_500, 61_000, 62_000):
+    owner.update(cs, now_ns=case.arm + elapsed * 1_000_000)
+    assert not owner.allowed_latch and not owner.stock_main_rearm_ns
+  cs.brakePressed = False
+  owner.update(cs, now_ns=case.arm + 63_000_000_000)
+  assert owner.allowed_latch and owner.stock_main_rearm_ns == case.arm + 63_000_000_000
+  assert case.at(63_110_000_000).waiting()
+  assert not case.at(63_300_000_001).waiting()
+  # MAIN off while the arm is still delayed cancels it.
   cs.cruiseState.available = False
-  owner.update(cs, now_ns=arm - 100_000_000)
-  assert not owner.allowed_latch
-  cs.cruiseState.available = True
-  owner.update(cs, now_ns=arm)
+  owner.update(cs, now_ns=case.now)
+  assert not owner.allowed_latch and not owner.main_startup_pending and not owner.stock_main_rearm_ns
+
+
+@pytest.mark.parametrize('name', ('calibrationIncomplete', 'commIssue'))
+def test_stock_mqb_startup_waits_for_host_readiness(name):
+  case = StockWait(rearm=False)
+  owner = case.owner = VolkswagenStockCardIntent(case.cp, case.owner.settings)
+  blocked = case.event.onroadEvents[0]
+  blocked.name, blocked.userDisable, blocked.softDisable = name, False, True
+  def frame(elapsed):
+    case.at(elapsed * 1_000_000)
+    case.observe_readiness()
+    owner.update(case.cs, now_ns=case.now, fault_active=False)
+  for elapsed in range(0, 5000, 10):
+    frame(elapsed)
+    assert not owner.allowed_latch and owner.main_startup_pending and not owner.startup_arm_ns
+  blocked.name, blocked.userDisable, blocked.softDisable = 'pcmDisable', True, False
+  frame(5000)
+  assert owner.allowed_latch and owner.startup_arm_ns == case.now
+  # Readiness only delays a request. It never withdraws one that already started.
+  blocked.name, blocked.userDisable, blocked.softDisable = name, False, True
+  frame(5010)
   assert owner.allowed_latch
-
-  now = arm + 110_000_000
-  stamp = now - 2_000_000
-  event = messaging.new_message('onroadEvents', 1, valid=True, logMonoTime=stamp)
-  event.onroadEvents[0].name = 'pcmDisable'
-  event.onroadEvents[0].userDisable = True
-  axis = messaging.new_message('aolAxisState', valid=True, logMonoTime=stamp)
-  axis.aolAxisState.sessionId = axis.aolAxisState.faultSessionId = 'drive'
-  axis.aolAxisState.intentProducerSessionId = 'card'
-  axis.aolAxisState.sequence = 2
-  axis.aolAxisState.faultReason = 'none'
-
-  axis.aolAxisState.qualified = True
-  axis.aolAxisState.desiredLateral = True
-  axis.aolAxisState.observedMonoTime = axis.aolAxisState.faultEventMonoTime = stamp
-  axis.aolAxisState.sourceCarStateMonoTime = stamp - 3_000_000
-  axis.aolAxisState.validUntilMonoTime = stamp + 30_000_000
-  health = messaging.new_message('pandaStates', 1, valid=True, logMonoTime=stamp)
-  health.pandaStates[0].safetyModel = 'volkswagen'
-  health.pandaStates[0].safetyParam = 8
-  health.pandaStates[0].alternativeExperience = 32
-  native = SafetyState(1, True, stamp, stamp + 200_000_000, 15, 8, False, False, True, False, 'board', 'drive',
-                       stamp, (PandaSlot(0, 'board', 15, 8, 32),))
-  wire = messaging.new_message('aolSafetyWire', 0, valid=True, logMonoTime=stamp)
-  wire.aolSafetyWire = encode_safety(native)
-  feedback = TransportPauseFeedback(cp)
-  feedback.session, feedback.sequence, feedback.ever_lateral_active = 'drive', 1, True
-  feedback.signature = (None,) * 14 + ('card', 0)
-  def waiting():
-    return awaiting_initial_request(cp, cs, Peers([axis, event, health, wire]), native, feedback,
-      owner, now_ns=now, producer='card')
-  assert waiting()
-  assert owner.intent_publication(cs, now)[-1] == arm + 200_000_000
-  event.onroadEvents[0].name = 'buttonCancel'
-  assert not waiting()
-  event.onroadEvents[0].name = 'pcmDisable'
-  cs.cruiseState.enabled = True
-  owner.update(cs, now_ns=now)
-  cs.cruiseState.enabled = False
-  assert not waiting()
-  owner.update(cs, now_ns=arm + 200_000_001)
-  assert not owner.allowed_latch

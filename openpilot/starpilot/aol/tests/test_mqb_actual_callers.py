@@ -4,6 +4,7 @@ Synthetic physical CAN/transport; no native/axis/CarParams permission is fabrica
 The shared actual-caller harness serializes measured native booleans/inventory and
 retains the real family events/state machine. This is not physical road proof.
 """
+from collections import deque
 from contextlib import ExitStack
 import shutil
 import tempfile
@@ -42,7 +43,9 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
                                                                route2c_start=False, startup_block_until=0, startup_expect_expiry=False,
                                                                startup_probe_denials=False, startup_stall=None, startup_stall_mode='frozen',
                                                                startup_floor_dip=False, cancel_delivery_delay=0, brake_delivery_delay=0, rushed_start=False,
-                                                               heartbeat_after_can=False, brake_in_reverse=False, startup_brake=False):
+                                                               heartbeat_after_can=False, brake_in_reverse=False, startup_brake=False,
+                                                               start_tick=30, startup_steering=(), calibrated_from=0, main_cycle_brake=False,
+                                                               request_delay=0):
   pq = candidate == CAR.VOLKSWAGEN_SHARAN_MK2
   with ExitStack() as cleanup:
     cleanup.enter_context(OpenpilotPrefix())
@@ -167,6 +170,8 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
     packer = CANPacker('vw_pq' if pq else 'vw_mqb')
     emitted, lat_commands, long_commands = [], [], []
     request = 0
+    # Intent and axis each cross a process boundary before pandad's poll can carry them.
+    in_flight = deque([(False, 0)] * (request_delay + 1), maxlen=request_delay + 1)
     startup_vetoes_checked = False
     route2c_denials_checked = False
     floor_vetoes_checked = False
@@ -178,8 +183,10 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
       now = 10_000_000_000 + tick * 10_000_000
       native.set_timer(1_000_000 + tick * 10_000)
       update_heartbeat = (parked_boot or main_cycle or creep_start and tick >= 12) and (not delayed_heartbeat or tick % 10 == 1)
+      in_flight.append((bool(require_value(card.aol_card_intent).allowed_latch or request), request))
+      heartbeat, host_request = in_flight[0]
       if update_heartbeat and not heartbeat_after_can:
-        native.set_aol_test_heartbeat(bool((require_value(card.aol_card_intent).allowed_latch or request) and tick >= startup_block_until))
+        native.set_aol_test_heartbeat(heartbeat and tick >= startup_block_until)
       if quiet is not None:
         quiet.set_timer(1_000_000 + tick * 10_000)
         quiet.safety_tick()
@@ -190,7 +197,8 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
       if startup_brake and startup_brake_tick is None and require_value(card.aol_card_intent).startup_release_ns:
         startup_brake_tick = tick
       startup_braking = startup_brake_tick is not None and tick < startup_brake_tick + startup_brake_ticks
-      brake = (startup_braking or ((60 if early_brake else 65) <= tick < 75 and not (startup_floor_dip or startup_brake)) or
+      brake = (startup_braking or ((60 if early_brake else 65) <= tick < 75 and not (startup_floor_dip or startup_brake or main_cycle_brake)) or
+               (main_cycle_brake and 48 <= tick < 52) or
                (brake_held_engagement and tick < 29) or (reverse_boot and not reverse_unbraked and tick < 40) or
                (brake_in_reverse and 91 <= tick < 94))
       reverse = 85 <= tick < 95 or (reverse_boot and tick < 35)
@@ -200,7 +208,8 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
       overrides = {
         'TSK_06': {'TSK_Status': 0 if main_cycle and 45 <= tick < 50 else 3 if ordinary and not alpha else 2},
         'LH_EPS_03': {'EPS_HCA_Status': 3, 'EPS_Lenkmoment':
-          100 if route2c_start and 30 <= tick < 40 or (early_brake or cancel_override and cancel_steering) and 52 <= tick <= 61 else 0},
+          100 if tick in startup_steering or route2c_start and 30 <= tick < 40 or
+          (early_brake or cancel_override and cancel_steering) and 52 <= tick <= 61 else 0},
         'Motor_20': {'MO_Fahrpedalrohwert_01': 20 if cancel_override and 48 <= tick < 65 else 0},
         'Motor_14': {'MO_Fahrer_bremst': int(brake), 'MO_Kuppl_schalter': 0},
         'ESP_05': {'ESP_Fahrer_bremst': int(brake)},
@@ -210,7 +219,8 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
         'ESP_19': dict.fromkeys(('ESP_VL_Radgeschw_02', 'ESP_VR_Radgeschw_02', 'ESP_HL_Radgeschw_02', 'ESP_HR_Radgeschw_02'),
                                       (72 if tick < 12 else 0 if tick < 20 else 1 if tick < 24 else 2 if tick < 46 else 72) if creep_start else
                                       0 if (stop_and_resume and 45 <= tick < 56) or (brake_held_engagement and tick < 30) else
-                                      0 if parked_boot and tick < 30 else 2 if cold_creep else 16 if manual_speed_withdrawal and 45 <= tick < 65 else 72),
+                                      0 if parked_boot and tick < start_tick else
+                                      2 if cold_creep else 16 if manual_speed_withdrawal and 45 <= tick < 65 else 72),
         'Airbag_02': {'AB_Gurtschloss_FA': 0 if 105 <= tick < 111 else 3},
         'GRA_ACC_01': {'GRA_Abbrechen': int(cruise_cancel and tick == 55), 'GRA_Hauptschalter': int(not main_cycle or not 45 <= tick < 50),
                        'GRA_Tip_Setzen': int(engage_on_set and (tick in (20, 50) if creep_start else tick == 20))},
@@ -247,8 +257,8 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
         native.safety_rx_hook(make_msg(bus - offset, addr, dat=data))
       native.safety_tick()
       if update_heartbeat and heartbeat_after_can:
-        native.set_aol_test_heartbeat(bool((require_value(card.aol_card_intent).allowed_latch or request) and tick >= startup_block_until))
-      native.aol_set_host_request(request)
+        native.set_aol_test_heartbeat(heartbeat and tick >= startup_block_until)
+      native.aol_set_host_request(host_request)
       permission = native.aol_get_permission_mask()
       if early_brake and tick == 60:
         incoming = [(address, data, bus) for address, data, bus in incoming if address not in ((0x288,) if pq else (0x106, 0x3BE))]
@@ -276,13 +286,13 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
           card.state_publish(state, radar)
       if tick >= 15 and startup_stall is None:
         assert state.canValid and not state.canTimeout
-      if (parked_boot and 15 <= tick < 30) or (reverse_boot and 15 <= tick < (35 if reverse_unbraked else 40)):
+      if (parked_boot and 15 <= tick < start_tick) or (reverse_boot and 15 <= tick < (35 if reverse_unbraked else 40)):
         assert card.aol_card_intent is not None
         assert not card.aol_card_intent.allowed_latch, 'VW_PARKED_START_CONSUMED_MAIN_ARM'
       if delayed_heartbeat and not startup_vetoes_checked:
         from copy import copy
         from dataclasses import replace
-        from openpilot.starpilot.car.volkswagen.aol import awaiting_initial_request
+        from openpilot.starpilot.car.volkswagen.aol import arm_wait_ns, awaiting_initial_request
         from openpilot.starpilot.aol.runtime import current_native
         measured = current_native(card.sm, card.CP, now_ns=now, axis_session_id=card.aol_axis_session())
         feedback, owner = card.aol_transport_feedback, card.aol_card_intent
@@ -312,7 +322,7 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
           assert signature is not None
           bad_feedback.signature = (*signature[:15], signature[15] + 1)
           assert not waiting(tracker=bad_feedback)
-          for field, value in (('allowed_latch', False), ('pause_lateral', True), ('startup_arm_ns', now - 200_000_001)):
+          for field, value in (('allowed_latch', False), ('pause_lateral', True), ('startup_arm_ns', now - arm_wait_ns(card.CP) - 1)):
             bad_owner = copy(owner)
             setattr(bad_owner, field, value)
             assert not waiting(request_owner=bad_owner), field
@@ -355,9 +365,9 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
       axis, selfdrive, command = step(tick, observed_state=state, intent_message=intent,
         gas=state.gasPressed, steering=state.steeringPressed, brake=state.brakePressed,
         allowed=bool(permission & 1), long_allowed=bool(permission & 2),
-        native_request_lat=bool(request & 1), native_request_long=bool(request & 2),
+        native_request_lat=bool(host_request & 1), native_request_long=bool(host_request & 2),
         panda_controls_allowed=native.get_controls_allowed(),
-        car_output_valid=not rushed_start or not 28 <= tick < 42,
+        car_output_valid=not rushed_start or not 28 <= tick < 42, calibrated=tick >= calibrated_from,
         **({'car_state_message': card.pm.messages['carState'].as_builder(),
             'authority_message': card.pm.messages['starpilotCarState'].as_builder() if 'starpilotCarState' in card.pm.messages else None,
             'companion': 'starpilotCarState' in card.pm.messages,
@@ -393,7 +403,7 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
         assert not command.longActive and not (permission & 2)
       if brake_held_engagement and 38 <= tick < 45:
         assert command.longActive and axis.longitudinalActive and permission & 2, "VW_BRAKE_RELEASE_NO_LONG"
-      if parked_boot and tick < 30:
+      if parked_boot and tick < start_tick:
         assert not command.latActive and not command.longActive
         assert log.OnroadEvent.EventName.controlsMismatch not in sd.events.names
       if cancel_axis_delay and not cancel_axis_expiry and not cancel_join_vetoes_checked and tick == 57:
@@ -444,7 +454,7 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
       if main_cycle and 62 <= tick < 65:
         assert card.aol_card_intent is not None
         assert card.aol_card_intent.allowed_latch
-        assert command.latActive, 'VW_MAIN_ON_REQUIRES_SET_AFTER_HEARTBEAT_WITHDRAWAL'
+        assert command.latActive or main_cycle_brake, 'VW_MAIN_ON_REQUIRES_SET_AFTER_HEARTBEAT_WITHDRAWAL'
         assert not command.longActive
       if pq_eps_pause and 46 <= tick < 50:
         assert state.steerFaultTemporary and not command.latActive
@@ -594,13 +604,16 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
       return
     if rushed_start:
       assert any(lat_commands[43:75])
+    elif main_cycle_brake:
+      assert any(lat_commands[53:84])
     elif reverse_boot and not startup_floor_dip and require_value(card.aol_card_intent).startup_drive_identity is not None:
       assert card.aol_card_intent is not None
       arm_tick = (card.aol_card_intent.startup_arm_ns - 10_000_000_000) // 10_000_000
       first_active = next((tick for tick, active in enumerate(lat_commands) if active), None)
       assert first_active is not None and max(45, arm_tick) <= first_active <= arm_tick + 20
     else:
-      assert any(lat_commands[60:74] if startup_floor_dip else lat_commands[45:60] if reverse_boot else lat_commands[35:60])
+      assert any(lat_commands[60:74] if startup_floor_dip else lat_commands[45:60] if reverse_boot else
+                 lat_commands[35:65] if request_delay or calibrated_from or start_tick > 30 else lat_commands[35:60])
     assert any(lat_commands[76:84])  # braking released long, not qualified lateral intent
     assert not any(lat_commands[86:95])
     assert any(lat_commands[100:])
@@ -805,6 +818,72 @@ def test_mqb_atlas_stock_cruise_off_waits_for_initial_native_lateral():
   assert any(row['host_request'] == 1 and row['permission_mask'] == 0
              for row in receipt[:first_active['tick']])
   assert all(not row['control'].get('longActive') for row in receipt)
+
+
+def stock_startup(**scenario):
+  """Run a stock-ACC Golf with pandad's order: the poll that raises the heartbeat reads a denial back."""
+  receipt = []
+  test_mqb_full_engagement_brake_reverse_drive_actual_callers(
+    'automatic', False, 0, False, False, parked_boot=True, delayed_heartbeat=True, native_phase=1,
+    heartbeat_after_can=True, receipt_sink=receipt, **scenario)
+  return receipt
+
+
+def assert_startup_held(receipt, start, stop=64):
+  """Once armed, the request survives until steering starts, and steering stays on."""
+  armed = next(row['tick'] for row in receipt if row['tick'] >= start and row['card_intent']['allowed'])
+  active = next(row['tick'] for row in receipt if row['tick'] >= start and row['control'].get('latActive'))
+  assert armed < active <= armed + 30
+  for row in receipt[armed:stop]:
+    assert row['card_intent']['allowed'], ('VW_STARTUP_REQUEST_DROPPED', row['tick'], armed, row['card_intent'])
+  assert all(row['control'].get('latActive') for row in receipt[active:stop])
+  assert any(row['host_request'] == 1 and not row['permission_mask'] for row in receipt[armed:active])
+  return armed, active
+
+
+@pytest.mark.parametrize('start_tick', range(30, 40))
+@pytest.mark.parametrize('request_delay', (0, 1, 2, 3))
+def test_mqb_stock_startup_waits_for_second_panda_poll(start_tick, request_delay):
+  # The first reply is a denial, so a late arm needs almost two whole 100 ms polls plus delivery.
+  assert_startup_held(stock_startup(start_tick=start_tick, request_delay=request_delay), start_tick)
+
+
+@pytest.mark.parametrize('start_tick', range(30, 40))
+@pytest.mark.parametrize('after', (2, 5, 8, 12))
+def test_mqb_stock_startup_survives_republished_cruise_off(start_tick, after):
+  # Driver torque toggles steerOverride, which republishes the unchanged factory cruise-off event.
+  receipt = stock_startup(start_tick=start_tick, startup_steering=range(start_tick + after, start_tick + after + 3))
+  armed, active = assert_startup_held(receipt, start_tick)
+  published = {row['card_source_stamps']['onroadEvents'] for row in receipt[armed:active + 1]}
+  # A grant on the very first poll can beat the latest republication.
+  assert active <= armed + after + 1 or any(stamp > receipt[armed]['now_ns'] for stamp in published)
+
+
+@pytest.mark.parametrize('request_delay', (0, 1, 2, 3))
+def test_mqb_stock_startup_waits_for_calibration(request_delay):
+  calibrated_from = 40  # A 4 Hz calibration tick, well after the car starts moving.
+  receipt = stock_startup(calibrated_from=calibrated_from, request_delay=request_delay)
+  assert not any(row['card_intent']['allowed'] for row in receipt[:calibrated_from]), 'VW_ARMED_BEFORE_CALIBRATION'
+  assert_startup_held(receipt, calibrated_from, 64)
+
+
+def test_mqb_stock_startup_gives_up_when_panda_never_grants():
+  # The heartbeat never reaches panda, so every reply is a denial.
+  receipt = []
+  with pytest.raises(AssertionError):  # The shared fixture expects steering to start.
+    test_mqb_full_engagement_brake_reverse_drive_actual_callers(
+      'automatic', False, 0, False, False, parked_boot=True, delayed_heartbeat=True, native_phase=1,
+      heartbeat_after_can=True, receipt_sink=receipt, startup_block_until=1000)
+  assert len(receipt) == 120
+  armed = [row['tick'] for row in receipt if row['card_intent']['allowed']]
+  assert armed == list(range(armed[0], armed[0] + 31))  # 300 ms, once
+  assert not any(row['control'].get('latActive') or row['permission_mask'] for row in receipt)
+
+
+@pytest.mark.parametrize('request_delay', (0, 1, 2, 3))
+def test_mqb_stock_main_cycle_under_braking_rearms(request_delay):
+  # MAIN returns while the brake is held, so the arm is delayed until release.
+  assert_startup_held(stock_startup(request_delay=request_delay, main_cycle=True, main_cycle_brake=True), 50, 84)
 
 
 @pytest.mark.parametrize('gearbox', ('automatic', 'manual', 'direct'))
