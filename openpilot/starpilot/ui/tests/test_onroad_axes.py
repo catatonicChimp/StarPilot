@@ -442,6 +442,36 @@ class TestOnroadAxes(unittest.TestCase):
     companion.sourcePlanMonoTime -= 1
     self.assertEqual(self.state(True, True).e2e_slowdown, 'Slowing')
 
+  def test_end_to_end_pedal_override_keeps_lead_cue_between_model_and_plan(self):
+    self.ui.params.put('ConditionalModeConfig', json.loads(encode_preferences(SavedPreferences(mode=ModeChoice.STOCK))), block=True)
+    sm = self.ui.sm
+    sm['selfdriveState'].experimentalMode = True
+    sm['selfdriveState'].state = 'overriding'
+    sm['carState'].gasPressed = True
+    action = NS(shouldStop=False, desiredAcceleration=-0.3)
+    plan = NS(aTarget=-0.5, hasLead=True, shouldStop=False, longitudinalPlanSource='lead0', modelMonoTime=NOW - 50_000_000)
+    sm.put('modelV2', NS(action=action))
+    sm.put('longitudinalPlan', plan)
+    sidebar = MiciSidebarWidgets(Mock())
+
+    for age, expected in ((24_000_000, 'lead'), (101_000_000, 'slowdown')):
+      sm.logMonoTime['longitudinalPlan'] = NOW - age
+      state = self.state(True, False)
+      self.assertTrue(state.longitudinal_overridden)
+      self.assertFalse(state.longitudinal_active)
+      self.assertIsNone(state.e2e_slowdown)
+      self.assertEqual(sidebar._cue_name(state), expected)
+
+    sm.logMonoTime['longitudinalPlan'] = NOW - 24_000_000
+    action.shouldStop = True
+    self.assertEqual(sidebar._cue_name(self.state(True, False)), 'stop')
+    action.shouldStop = False
+    plan.longitudinalPlanSource = 'e2e'
+    self.assertEqual(sidebar._cue_name(self.state(True, False)), 'slowdown')
+    plan.longitudinalPlanSource = 'lead0'
+    sm['carState'].gasPressed = False
+    self.assertEqual(sidebar._cue_name(self.state(True, False)), 'slowdown')
+
   def test_end_to_end_sidebar_previews_slowdown_without_longitudinal_engagement(self):
     self.ui.params.put('ConditionalModeConfig', json.loads(encode_preferences(SavedPreferences(mode=ModeChoice.STOCK))), block=True)
     sm = self.ui.sm
@@ -479,6 +509,71 @@ class TestOnroadAxes(unittest.TestCase):
     sm.valid['modelV2'] = True
     sm['selfdriveState'].experimentalMode = False
     self.assertIsNone(self.state(True, False).e2e_preview_slowdown)
+
+  def test_disengaged_lead_preview_rejects_spikes_and_bridges_interleaved_frames(self):
+    sm = self.ui.sm
+    sm['selfdriveState'].experimentalMode = True
+    sm['selfdriveState'].enabled = False
+    sm['carControl'].latActive = sm['carControl'].longActive = False
+    sidebar = MiciSidebarWidgets(Mock())
+
+    def cue(ms, plan_ms, target=-0.2, stop=False):
+      now = NOW + ms * 1_000_000
+      stamp = NOW + plan_ms * 1_000_000
+      sm.put('modelV2', NS(action=NS(shouldStop=stop, desiredAcceleration=0.2)))
+      sm.put('longitudinalPlan', NS(aTarget=target, hasLead=True, shouldStop=False,
+                                   longitudinalPlanSource='lead0', modelMonoTime=stamp))
+      for service in sm.logMonoTime:
+        sm.logMonoTime[service] = stamp if service == 'longitudinalPlan' else now
+        sm.recv_time[service] = sm.logMonoTime[service] / 1e9
+      return sidebar._cue_name(self.adapter.build(ShellMode.ONROAD, now_ns=now).onroad)
+
+    self.assertEqual(cue(0, 0), 'gibbous')
+    self.assertEqual(cue(25, 0), 'gibbous')
+    self.assertEqual(cue(50, 50, target=0.1), 'gibbous')
+    self.assertEqual(cue(100, 100), 'gibbous')
+    self.assertEqual(cue(150, 150), 'lead')
+    self.assertEqual(cue(200, 150), 'lead')
+    self.assertEqual(cue(215, 200), 'lead')
+    self.assertEqual(cue(250, 250), 'lead')
+    self.assertEqual(cue(300, 300, target=0.1), 'gibbous')
+    self.assertEqual(cue(350, 350), 'gibbous')
+    self.assertEqual(cue(400, 400), 'lead')
+    self.assertEqual(cue(450, 400, stop=True), 'stop')
+    self.assertEqual(cue(500, 450), 'gibbous')
+    self.assertEqual(cue(550, 550), 'lead')
+    self.assertEqual(cue(660, 550), 'gibbous')
+
+  def test_aol_lead_preview_bridges_plan_gaps_without_renewing_on_generic_slowdown(self):
+    sm = self.ui.sm
+    sm['selfdriveState'].experimentalMode = True
+    sm['selfdriveState'].enabled = False
+    sm['carControl'].latActive = True
+    sidebar = MiciSidebarWidgets(Mock())
+
+    def cue(ms, source, lag=0, stop=False, stale=False):
+      now = NOW + ms * 1_000_000
+      sm.put('modelV2', NS(action=NS(shouldStop=stop, desiredAcceleration=-0.4)))
+      sm.put('longitudinalPlan', NS(aTarget=-0.5, hasLead=source == 'lead0', shouldStop=False,
+                                   longitudinalPlanSource=source, modelMonoTime=now - lag * 1_000_000))
+      for service in sm.logMonoTime:
+        sm.logMonoTime[service] = now
+        sm.recv_time[service] = now / 1e9
+      if stale:
+        sm.logMonoTime["longitudinalPlan"] -= 101_000_000
+      return sidebar._cue_name(self.adapter.build(ShellMode.ONROAD, now_ns=now).onroad)
+
+    self.assertEqual(cue(0, 'lead0', 50), 'slowdown')
+    self.assertEqual(cue(20, 'lead0'), 'lead')
+    self.assertEqual(cue(70, 'lead0', 50), 'lead')
+    self.assertEqual(cue(120, 'e2e'), 'lead')
+    self.assertEqual(cue(270, 'e2e'), 'slowdown')
+    self.assertEqual(cue(300, 'lead0'), 'lead')
+    self.assertEqual(cue(310, 'lead0', stop=True), 'stop')
+    self.assertEqual(cue(320, 'e2e'), 'slowdown')
+    self.assertEqual(cue(330, 'lead0'), 'lead')
+    self.assertEqual(cue(440, 'e2e', stale=True), 'slowdown')
+    self.assertEqual(cue(450, 'e2e'), 'slowdown')
 
   def test_end_to_end_sidebar_previews_curve_candidate_in_aol(self):
     self.ui.params.put('ConditionalModeConfig', json.loads(encode_preferences(SavedPreferences(mode=ModeChoice.STOCK))), block=True)
@@ -709,7 +804,8 @@ class TestOnroadAxes(unittest.TestCase):
           view.background_layer = None
           view.projection_viewport = None
           view._corner_cache = Mock()
-          view._fade = Mock()
+          # Operation Redshift stretches the existing fade over the new camera rectangle.
+          view._fade = Mock(width=476, height=240)
           view.current_speed = Mock()
           view.steering_wheel = Mock()
           view.compact_hud = Mock()
@@ -717,7 +813,7 @@ class TestOnroadAxes(unittest.TestCase):
           with patch.object(onroad.clip, "begin_scissor_mode"), patch.object(onroad.clip, "end_scissor_mode"), \
                patch.object(onroad.rl, "draw_rectangle_rec"), patch.object(onroad.rl, "draw_rectangle_gradient_v"), \
                patch.object(onroad.rl, "draw_rectangle_lines_ex"), patch.object(onroad.rl, "draw_rectangle"), \
-               patch.object(onroad.rl, "draw_texture_ex"), patch.object(onroad.StatusEdge, "draw") as border, \
+               patch.object(onroad.rl, "draw_texture_pro"), patch.object(onroad.StatusEdge, "draw") as border, \
                patch.object(onroad, "render_corner_hint"), patch.object(onroad, "draw_top_scrim") as top_scrim, \
                patch.object(onroad.horizon, "draw_art") as horizon_art, \
                patch.object(view, "_slc_actions"):

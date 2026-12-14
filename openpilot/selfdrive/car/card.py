@@ -64,6 +64,8 @@ from openpilot.starpilot.aol.vehicle import native_bootstrap_supported
 from opendbc.car.gm.values import CAR as GM_CAR, GMFlags, is_volt_ascm_longitudinal, is_volt_sdgm_profile, is_bolt_present_no_acc_pedal_profile
 from opendbc.car.gm.lateral import lane_centering_supported as gm_lane_centering_supported
 from opendbc.car.gm.ordinary_cc import control_transport_required as gm_cc_transport_required
+from opendbc.car.gm.values import is_volt_cc_longitudinal
+from openpilot.starpilot.curve_speed.status import observation as curve_observation
 from openpilot.starpilot.longitudinal.toyota_output_policy import CLOCK_PAIR_MAX_SKEW_NS, clock_pair_ns
 from openpilot.starpilot.longitudinal.cruise_intervals import read_cruise_intervals
 from openpilot.starpilot.conditional_mode.card_input import conditional_manual_candidate, conditional_traffic_candidate
@@ -307,9 +309,13 @@ class Car:
           cp = prepare_closed_course(cp, alpha_long_allowed and not REPLAY)
         from openpilot.starpilot.car.ford.longitudinal_preferences import prepare_release_long as prepare_ford_release_long
         cp = prepare_ford_release_long(cp, self.params, is_release=is_release, enabled=openpilot_enabled_toggle)
-        return self.vehicle_startup.prepare(cp, interfaces[candidate], self.can_callbacks,
+        prepared = self.vehicle_startup.prepare(cp, interfaces[candidate], self.can_callbacks,
                                             requested=startup_requested,
                                             admission=self.startup_diagnostic_admission, defer_until_controls=True)
+        wind_reason = getattr(self.vehicle_startup.owner, 'wind_precheck_reason', None)
+        if wind_reason is not None:
+          cloudlog.event("wind_alpha_long_precheck", reason=wind_reason, alpha_long=prepared.openpilotLongitudinalControl)
+        return prepared
 
       self.CI = get_car(*self.can_callbacks, obd_callback(self.params), alpha_long_allowed, is_release, cached_params,
                         pre_create_hook=pre_create_hook,
@@ -327,10 +333,13 @@ class Car:
     self.volt_cc_selected = gm_cc_transport_required(self.CP)
     self.volt_cc_boot_offset_ns = None
     self.volt_cc_source_floor_ns = 0
-    if self.volt_cc_selected and 'deviceState' not in subscribed_services:
-      subscribed_services.append('deviceState')
-      self.sm = messaging.SubMaster(subscribed_services, ignore_alive=['deviceState'], ignore_valid=['deviceState'],
-                                    ignore_avg_freq=['deviceState'])
+    volt_cc_services = (('deviceState',) if self.volt_cc_selected else ()) + (
+      ('longitudinalPlan',) if is_volt_cc_longitudinal(self.CP) else ())
+    missing_cc_services = [name for name in volt_cc_services if name not in subscribed_services]
+    if missing_cc_services:
+      subscribed_services.extend(missing_cc_services)
+      self.sm = messaging.SubMaster(subscribed_services, ignore_alive=missing_cc_services, ignore_valid=missing_cc_services,
+                                    ignore_avg_freq=missing_cc_services)
 
     self.CP.alternativeExperience = 0
     self.switchback_capable = ioniq6_media_eligible(self.CP)
@@ -1587,6 +1596,34 @@ class Car:
     self.volt_cc_now_mono_ns = now_ns
     return True
 
+  def volt_cc_plan_adjustment(self, after_ns: int) -> bool:
+    sm = self.sm
+    name = 'longitudinalPlan'
+    if not sm.seen.get(name, False) or not sm.alive[name] or not sm.valid[name]:
+      return False
+    source_ns, receipt_ns = int(sm.logMonoTime[name]), int(sm.recv_time[name] * 1e9)
+    now_ns = self.volt_cc_now_mono_ns
+    if not after_ns < source_ns <= sm.logMonoTime['carControl'] or not source_ns <= receipt_ns <= now_ns:
+      return False
+    if now_ns - source_ns > 150_000_000:
+      return False
+    plan = sm[name]
+    return bool(plan.shouldStop or str(plan.longitudinalPlanSource) in ('lead0', 'lead1', 'lead2', 'e2e'))
+
+  def volt_cc_curve_ceiling(self, after_ns: int):
+    sm = self.sm
+    name = 'slcState'
+    if not sm.seen.get(name, False) or not sm.alive[name] or not sm.valid[name]:
+      return None
+    now_ns = self.volt_cc_now_mono_ns
+    if not after_ns < sm.logMonoTime[name] <= now_ns:
+      return None
+    state = sm[name]
+    curve = curve_observation(state, now_ns)
+    if curve is not None and curve.applied and curve.controlling and after_ns < state.curve.modelMonoTime:
+      return curve.ceiling_mps
+    return None
+
   def gm_startup_keepalive(self):
     # Every GM EPS needs a continuous neutral stream after the camera relay opens,
     # including while the host is still initializing and the vehicle is in reverse.
@@ -1704,10 +1741,18 @@ class Car:
       if physical.button_credit_ns - self.volt_cc_boot_offset_ns <= max(self.volt_cc_drive_id, self.volt_cc_source_floor_ns):
         self.CI.CC.volt_cc_consumed_source_ns = physical.button_credit_ns
       self.CI.CC.volt_cc_metric = self.is_metric
+      after_ns = max(self.volt_cc_drive_id, self.volt_cc_source_floor_ns)
       self.CI.CC.volt_cc_speed_ceiling_mps = (slc_physical.active_ceiling(
         self.sm, self.volt_cc_now_mono_ns,
-        after_ns=max(self.volt_cc_drive_id, self.volt_cc_source_floor_ns, getattr(self, 'slc_source_floor_ns', 0)))
+        after_ns=max(after_ns, getattr(self, 'slc_source_floor_ns', 0)))
         if getattr(self, 'slc_control_enabled', False) else None)
+      if getattr(self.CI.CC, 'volt_cc_long', False):
+        controller = self.CI.CC
+        controller.volt_cc_adjustment_active = self.volt_cc_plan_adjustment(after_ns)
+        curve_ceiling = self.volt_cc_curve_ceiling(after_ns)
+        if curve_ceiling is not None:
+          slc_ceiling = controller.volt_cc_speed_ceiling_mps
+          controller.volt_cc_speed_ceiling_mps = curve_ceiling if slc_ceiling is None else min(slc_ceiling, curve_ceiling)
 
     if getattr(self.CI.CC, "bolt_cc_profile", False):
       self.CI.CC.bolt_cc_metric = self.is_metric

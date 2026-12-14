@@ -27,6 +27,8 @@ class GenericTorquePolicy(HKGShapedTorquePolicy):
                           not cp.flags & HyundaiFlags.CANFD_ANGLE_STEERING)
     self.sportage_hda1 = bool(self.hkg_canfd and cp.carFingerprint == CAR.KIA_SPORTAGE_5TH_GEN and
                              cp.flags & HyundaiFlags.CANFD_CAMERA_SCC and not cp.flags & HyundaiFlags.CANFD_LKA_STEER_MSG)
+    self.santa_fe_hybrid = cp.brand == 'hyundai' and cp.carFingerprint == CAR.HYUNDAI_SANTA_FE_HEV_2022
+    self.santa_fe_demand = None
     self.sportage_demand = 0.0
     self.sportage_driver_steering = False
     self.feedback_scale = 1.0
@@ -38,12 +40,15 @@ class GenericTorquePolicy(HKGShapedTorquePolicy):
     self.sienna_ramp = (FirstOrderFilter(0.0, .08, self.dt) if cp.carFingerprint == TOYOTA.TOYOTA_SIENNA
                         and legacy_advert_filter.enabled(cp) else None)
     self.sienna_demand = None
-    self.prius_path = (FirstOrderFilter(0., .48, self.dt, initialized=False)
+    self.prius_path = (FirstOrderFilter(0., .18, self.dt, initialized=False)
                        if cp.carFingerprint == TOYOTA.TOYOTA_PRIUS_TSS2 else None)
     self.prius_demand = None
     self.prius_center_weight = 0.
 
   def update(self, active, cs, vm, params, safety_limited, curvature, curvature_limited, delay):
+    if self.santa_fe_hybrid:
+      hands_off = not (cs.steeringPressed or self.previous_pressed or cs.leftBlinker or cs.rightBlinker)
+      self.santa_fe_demand = abs(curvature) * cs.vEgo ** 2 if active and hands_off and not curvature_limited else None
     if self.ram_1500:
       self.ram_demand = None
       if (active and not safety_limited and not curvature_limited and
@@ -77,9 +82,15 @@ class GenericTorquePolicy(HKGShapedTorquePolicy):
   def friction_context(self, setpoint, jerk, measurement, speed):
     threshold, scale = self.friction(setpoint, jerk, speed)
     self.feedback_scale = 1.0
+    if self.santa_fe_demand is not None:
+      demand = max(abs(setpoint), self.santa_fe_demand)
+      crawl = interp(speed, (.3, 1., 8., 13.), (0., 1., 1., 0.)) * interp(demand, (.15, .5), (1., 0.))
+      highway = interp(speed, (23., 28.), (0., 1.)) * interp(demand, (.42, .9), (1., 0.))
+      self.feedback_scale = 1. - .55 * crawl - .28 * highway
+      return threshold, scale * (1. - .64 * crawl - .52 * highway)
     if self.prius_demand is not None:
-      self.feedback_scale = 1. - .35 * self.prius_center_weight
-      return threshold, scale * (1. - .45 * self.prius_center_weight)
+      self.feedback_scale = 1. - .45 * self.prius_center_weight
+      return threshold, scale * (1. - .55 * self.prius_center_weight)
     if self.ram_demand is not None:
       demand = max(self.ram_demand, abs(setpoint))
       center = interp(speed, (8., 12.), (0., 1.)) * interp(demand, (.20, .85), (1., 0.))
@@ -115,7 +126,9 @@ class GenericTorquePolicy(HKGShapedTorquePolicy):
     smoothed = path.update(demand)
     if demand * smoothed <= 0.:
       smoothed = 0.
-    return float(value + weight * clip_scalar(smoothed - demand, -.14, .14))
+    # Anticipate path changes and damp measured rack motion without further delaying the path.
+    motion_correction = clip_scalar(.25 * jerk - .32 * self.measurement_filter.x, -.12, .12)
+    return float(value + weight * (clip_scalar(smoothed - demand, -.14, .14) + motion_correction))
 
   def feedforward(self, value, setpoint, jerk, speed):
     if not self.sportage_shallow_highway:

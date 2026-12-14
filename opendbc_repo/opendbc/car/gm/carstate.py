@@ -10,7 +10,7 @@ from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarStateBase
 from opendbc.car.gm.gmcan import pedal_crc
-from opendbc.car.gm.cc_longitudinal import VoltCcPhysical
+from opendbc.car.gm.cc_longitudinal import VoltCcPhysical, VOLT_CC_EARLY_NEUTRAL
 from opendbc.car.gm.ordinary_cc import PhysicalObservation
 from opendbc.car.gm.hybrid_cc import HybridButtons, HybridStatusPhysical
 from opendbc.car.gm.values import malibu_hybrid_profile
@@ -98,6 +98,8 @@ class CarState(CarStateBase):
     self.volt_cc_physical = None
     self.volt_cc_button_counter = None
     self.volt_cc_button_source_ns = self.volt_cc_button_credit_ns = 0
+    self.volt_cc_early_buttons = is_volt_cc_profile(CP) and not is_volt_cc_f1_profile(CP)
+    self.volt_cc_raw_button = (0, b'')
     self.volt_gateway_source_ns = ()
     self.volt_sng_sources = ()
     self.gm_auto_hold_sources = ()
@@ -266,7 +268,7 @@ class CarState(CarStateBase):
         if first or counter != self.volt_removed_counter:
           self.volt_removed_observed_ns = stamp
         self.volt_removed_counter, self.volt_removed_button_ns = counter, stamp
-    if requires_camera_state_sources(self.CP) and not pedal_stock_no_acc and not is_ordinary_camera_removed(self.CP):
+    if self.hybrid_profile is None and requires_camera_state_sources(self.CP) and not pedal_stock_no_acc and not is_ordinary_camera_removed(self.CP):
       self.camera_stock_status_ts_nanos = cam_cp.ts_nanos["ASCMActiveCruiseControlStatus"]["ACCCruiseState"]
       self.camera_stock_sources_valid = pt_cp.can_valid and cam_cp.can_valid
     if is_volt_cc_profile(self.CP) or is_ordinary_cc_profile(self.CP):
@@ -275,6 +277,8 @@ class CarState(CarStateBase):
       counter = int(button["RollingCounter"])
       neutral = bool(button["ACCButtons"] == CruiseButtons.UNPRESS and button["ACCAlwaysOne"] == 1 and
                      button["DistanceButton"] == 0 and button["LKAButton"] == 0 and button["DriveModeButton"] == 0)
+      if self.volt_cc_early_buttons and not neutral:
+        neutral = self.volt_cc_raw_button == (button_ns, VOLT_CC_EARLY_NEUTRAL[counter])
       if button_ns != self.volt_cc_button_source_ns:
         first = self.volt_cc_button_counter is None
         timely = 0 < button_ns - self.volt_cc_button_source_ns <= 100_000_000
@@ -705,7 +709,7 @@ class CarState(CarStateBase):
       ret.rightBlindspot = pt_cp.vl["BCMBlindSpotMonitor"]["RightBSM"] == 1
 
     # Don't add event if transitioning from INIT, unless it's to an actual button
-    if self.cruise_buttons != CruiseButtons.UNPRESS or prev_cruise_buttons != CruiseButtons.INIT:
+    if self.hybrid_profile is None and (self.cruise_buttons != CruiseButtons.UNPRESS or prev_cruise_buttons != CruiseButtons.INIT):
       ret.buttonEvents = [
         *create_button_events(self.cruise_buttons, prev_cruise_buttons, BUTTONS_DICT,
                               unpressed_btn=CruiseButtons.UNPRESS),

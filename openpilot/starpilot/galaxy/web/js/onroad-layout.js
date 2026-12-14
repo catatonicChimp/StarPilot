@@ -1,3 +1,4 @@
+import { sheets } from './compact-sheets.js'
 import { WikiHelp } from './wiki-help.js'
 import { GxCollapse } from './disclosure.js'
 import { ONROAD_LAYOUT_TEMPLATE } from "./onroad-layout-template.js"
@@ -202,7 +203,11 @@ export const LayoutWidgetPreview = {
     googleMap() { return navLook.map === "google" },
     googleRoutes() { return navLook.routes === "google" },
     roadNameSize() { return Math.max(18, Math.min(this.widget.width, this.widget.height) * .075) },
-    sprite() { return this.art?.url && previewSprite(this.widget, this.art.sprites?.sprites?.[this.widget.id]) },
+    sheet() {
+      if (this.art?.url || this.profile !== 'compact') return this.art
+      return sheets[this.scene] || (this.scene === 'general' ? sheets.engaged : undefined)
+    },
+    sprite() { return this.sheet?.url && previewSprite(this.widget, this.sheet.sprites?.sprites?.[this.widget.id]) },
   },
   methods: {
     unidenSignal: signalColor,
@@ -221,7 +226,7 @@ export const LayoutWidgetPreview = {
         :width="widget.aspectRatio ? widget.width : sprite.width" :height="widget.aspectRatio ? widget.height : sprite.height"
         :viewBox="[sprite.x, sprite.y, sprite.width, sprite.height].join(' ')"
         preserveAspectRatio="xMinYMin meet" data-preview-source="runtime">
-        <image :href="art.url" :width="art.sprites.width" :height="art.sprites.height" />
+        <image :href="sheet.url" :width="sheet.sprites.width" :height="sheet.sprites.height" />
       </svg>
       <g v-else-if="!native" data-preview-source="sketch">
       <template v-if="widget.kind === 'driving_mode_descriptions'">
@@ -645,9 +650,10 @@ export const OnroadLayoutPage = {
       return this.scenes.filter(scene => !scene.hiddenOn?.includes(screen))
     },
     sceneGroups() {
-      return [["Editing", scene => scene.id === "general"], ["Driving", scene => scene.id !== "general" && !/^(cem|slc)_/.test(scene.id)], ["Automatic End to End", scene => scene.id.startsWith("cem_")],
-        ["Speed limit", scene => scene.id.startsWith("slc_")]].map(([label, test]) => ({ label, scenes: this.availableScenes.filter(test) }))
+      return [["Edit everything", scene => scene.id === "general"], ["Preview driving scenario", scene => scene.id !== "general" && !/^(cem|slc)_/.test(scene.id)],
+        ["Preview Automatic End to End scenario", scene => scene.id.startsWith("cem_")], ["Preview speed limit scenario", scene => scene.id.startsWith("slc_")]].map(([label, test]) => ({ label, scenes: this.availableScenes.filter(test) }))
     },
+    layoutName() { return this.projection ? "StarPort layout" : this.state.profile === "compact" ? "Small layout" : "Big layout" },
     sceneBorder() { return previewScene(this.state.scene).border },
     fallbackBorderStops() {
       if (this.projection) return null
@@ -656,7 +662,14 @@ export const OnroadLayoutPage = {
     },
     borderWidth() { return this.projection ? this.state.data?.colors?.borderWidth ?? 100 : this.state.draft?.borderWidth ?? (this.state.profile === "compact" ? 80 : 100) },
     borderStroke() { return Math.round((this.state.profile === "compact" ? 7 : 30) * this.borderWidth / 100) },
-    borderInset() { return this.state.profile === "compact" ? this.borderStroke / 2 : this.borderStroke },
+    borderInset() { return this.borderStroke / 2 },
+    borderFrame() {
+      const compact = this.state.profile === "compact"
+      const width = compact ? this.profile.width : this.roadBounds.width + 60
+      const height = this.profile.height
+      const radius = compact ? 36.53333333333333 : (height - 2 * this.borderStroke) * .06 + this.borderStroke
+      return {width, height, radius}
+    },
     expandedRoad() { return !this.projection && this.state.profile === "large" && this.displayValue("DeveloperSidebar") !== "On" },
     roadBounds() { return this.expandedRoad ? { ...this.profile.bounds, width: this.profile.bounds.width + 300 } : this.profile.bounds },
     favoriteZones() {
@@ -943,7 +956,7 @@ export const OnroadLayoutPage = {
       return hidden?.[this.state.profile]?.[id] === true
     },
     visibilityTitle(id, label) {
-      return this.sceneHidden(id) ? label + ' is hidden in this scene. Choose General edit to arrange it.' :
+      return this.sceneHidden(id) ? label + ' is hidden in this scenario. Choose General preview to arrange it.' :
         (this.previewHidden(id) ? 'Show ' : 'Hide ') + label + ' in this preview only'
     },
     togglePreviewVisibility(id) {
@@ -1366,6 +1379,15 @@ export const OnroadLayoutPage = {
       this.state.draft.borderWidth = value
       this.recordChange(before, "borderWidth")
       this.state.notice = ""
+      showDraftChange()
+    },
+    setWidgetBarAutoHide(enabled) {
+      if (typeof enabled !== 'boolean' || this.state.profile !== 'compact' || !this.editable || this.projection || this.state.drag || this.state.layerDrag) return
+      const before = clone(this.state.draft)
+      if (!enabled) this.state.draft.autoHideWidgetBar = false
+      else delete this.state.draft.autoHideWidgetBar
+      this.recordChange(before)
+      this.state.notice = ''
       showDraftChange()
     },
     setNavAutoHide(enabled) {
@@ -1830,8 +1852,16 @@ export const OnroadLayoutPage = {
       this.state.colorError = ""
       this.state.notice = "This widget’s colors are reset in your draft. Save to apply them."
     },
+    // Operation Redshift uses the same icon centers as the compact renderer.
+    railTransform(id) {
+      if (this.state.profile !== 'compact' || !['model_confidence','conditional_mode','following_distance'].includes(id)) return
+      const {x,y} = this.layout[id]
+      if (x !== 476 || ![0,80,160].includes(y)) return
+      const scale = id === 'conditional_mode' && this.state.scene === 'cem_lead' ? .78 : .89
+      return 'translate(21 ' + ({0:51,80:37,160:31})[y] + ') scale(' + scale + ') translate(-30 -40)'
+    },
     roadPoints(points) {
-      const r = this.roadBounds
+      const r = this.state.profile === 'compact' ? {...this.roadBounds,width:this.profile.width} : this.roadBounds
       return points.map(([x, y]) => (r.x + x * r.width) + ',' + (r.y + y * r.height)).join(' ')
     },
     roadLabel(id) {
