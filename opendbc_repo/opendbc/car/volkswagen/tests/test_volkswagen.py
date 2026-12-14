@@ -293,9 +293,38 @@ class TestVolkswagenMqbCameraSpeedLimit(unittest.TestCase):
   def test_sign_mapping(self):
     self.assertEqual(volkswagen_sign(3, 60, False), (Status.VALID, 60 / 3.6))
     self.assertEqual(volkswagen_sign(3, 0, False), (Status.ABSENT, 0.0))
-    # Before the first sign, or with a supplementary plate the camera can't judge, leave it to other sources
-    self.assertEqual(volkswagen_sign(0, 50, False), (Status.UNKNOWN, 0.0))
+    # With a supplementary plate the camera can't judge, leave it to other sources
     self.assertEqual(volkswagen_sign(3, 40, True), (Status.UNKNOWN, 0.0))
+    # The hint text is still 0 early in a drive: a sign counts already, but no sign isn't evidence of absence yet
+    self.assertEqual(volkswagen_sign(0, 50, False), (Status.VALID, 50 / 3.6))
+    self.assertEqual(volkswagen_sign(0, 0, False), (Status.UNKNOWN, 0.0))
+
+  def _observe(self, sign_code, hint_text):
+    """Feed VW's own layout (VZE_01: hint text 2|3, sign code 11|8) through the car interface."""
+    CP = CarInterface.get_params(CAR.VOLKSWAGEN_GOLF_MK7, {bus: {} for bus in range(8)}, [], False, False, False)
+    CI = CarInterface(CP)
+    dat = (hint_text << 2 | sign_code << 11).to_bytes(8, 'little')
+    for i in range(1, 31):
+      CI.update([(i * 100_000_000, [(0x181, dat, CanBus(CP).cam)])])
+    observation = CI.CS.dashboard_limit.observation
+    return observation.status, round(observation.speed_mps * 3.6, 3)
+
+  def test_every_speed_sign_code(self):
+    # Signs are coded in 5 km/h steps
+    for speed in range(5, 151, 5):
+      for hint_text in (0, 3):
+        with self.subTest(speed=speed, hint_text=hint_text):
+          self.assertEqual(self._observe(speed // 5, hint_text), (Status.VALID, speed))
+
+  def test_other_signs_are_not_speeds(self):
+    # Overtaking bans, end-of-limit signs and the like share the field: 105 is one seen on a 2016 Golf
+    for code in (31, 32, 40, 64, 105, 128, 255):
+      with self.subTest(code=code):
+        self.assertEqual(self._observe(code, 3), (Status.UNKNOWN, 0.0))
+
+  def test_no_sign(self):
+    self.assertEqual(self._observe(0, 3), (Status.ABSENT, 0.0))
+    self.assertEqual(self._observe(0, 0), (Status.UNKNOWN, 0.0))
 
   def test_sign_feeds_dashboard_limit(self):
     CP = CarInterface.get_params(CAR.VOLKSWAGEN_GOLF_MK7, {bus: {} for bus in range(8)}, [], False, False, False)
@@ -305,13 +334,13 @@ class TestVolkswagenMqbCameraSpeedLimit(unittest.TestCase):
     t = 0
     for _ in range(30):
       t += 100_000_000
-      addr, dat, _ = packer.make_can_msg("Kamera_SpeedLimit_01", 0, {"Status": 3, "SpeedLimit_1": 80})
+      addr, dat, _ = packer.make_can_msg("Kamera_SpeedLimit_01", 0, {"Hint_Text": 3, "SpeedLimit_1": 80})
       cam_cp.update([(t, [(addr, dat, CanBus(CP).cam)])])
     # The optional message never makes the camera bus invalid, and a recognised sign reaches the tracker
     self.assertTrue(cam_cp.can_valid)
     timestamp, expiry = parser_expiry(cam_cp, "Kamera_SpeedLimit_01", "SpeedLimit_1")
     sign = cam_cp.vl["Kamera_SpeedLimit_01"]
-    CS.dashboard_limit.update(timestamp, *volkswagen_sign(int(sign["Status"]), int(sign["SpeedLimit_1"]),
+    CS.dashboard_limit.update(timestamp, *volkswagen_sign(int(sign["Hint_Text"]), int(sign["SpeedLimit_1"]),
                                                           bool(sign["SpeedLimit_1_Conditional"])), valid_until_ns=expiry)
     self.assertEqual(CS.dashboard_limit.observation.status, Status.VALID)
     self.assertAlmostEqual(CS.dashboard_limit.observation.speed_mps * 3.6, 80)
