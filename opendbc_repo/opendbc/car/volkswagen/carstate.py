@@ -170,7 +170,7 @@ class CarState(CarStateBase):
     timestamp, expiry = parser_expiry(cam_cp, "Kamera_SpeedLimit_01", "SpeedLimit_1")
     if timestamp > self.dashboard_limit.observation.observed_ns:
       sign = cam_cp.vl["Kamera_SpeedLimit_01"]
-      status, value_mps = volkswagen_sign(int(sign["Status"]), int(sign["SpeedLimit_1"]), bool(sign["SpeedLimit_1_Conditional"]))
+      status, value_mps = volkswagen_sign(int(sign["Hint_Text"]), int(sign["SpeedLimit_1"]), bool(sign["SpeedLimit_1_Conditional"]))
       self.dashboard_limit.update(timestamp, status, value_mps, valid_until_ns=expiry)
     # With the gateway harness, the camera-side bus carries the radar's own ACC messages untouched
     # (openpilot longitudinal replaces ACC_02/ACC_07 on the gateway side only). Logging only.
