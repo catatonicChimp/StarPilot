@@ -30,6 +30,8 @@ class MessageState:
   counter_fail: int = 0
   first_seen_nanos: int = 0
   last_warning_log_nanos: int = 0
+  store_history: bool = True
+  require_exact_size: bool = False
 
   _raw_fields: tuple[tuple[int, int, int], ...] = field(init=False, default=())
   _raw_little: bool = field(init=False, default=False)
@@ -61,6 +63,9 @@ class MessageState:
       self.last_warning_log_nanos = last_update_nanos
 
   def parse(self, nanos: int, dat: bytes) -> bool:
+    if self.require_exact_size and len(dat) != self.size:
+      return False
+
     checksum_failed = False
     counter_failed = False
 
@@ -98,13 +103,16 @@ class MessageState:
     if checksum_failed or counter_failed:
       return False
 
-    if not self.vals:
+    if not self.store_history:
+      self.vals = tmp_vals
+    elif not self.vals:
       self.vals = [0.0] * len(self.signals)
       self.all_vals = [[] for _ in self.signals]
 
-    for i, v in enumerate(tmp_vals):
-      self.vals[i] = v
-      self.all_vals[i].append(v)
+    if self.store_history:
+      for i, v in enumerate(tmp_vals):
+        self.vals[i] = v
+        self.all_vals[i].append(v)
 
     self.timestamps.append(nanos)
 
@@ -145,10 +153,12 @@ class VLDict(dict):
 
 
 class CANParser:
-  def __init__(self, dbc_name: str, messages: Sequence[tuple[str | int, float]], bus: int, *, signals: dict[str | int, Sequence[str]] | None = None):
+  def __init__(self, dbc_name: str, messages: Sequence[tuple[str | int, float]], bus: int, *,
+               signals: dict[str | int, Sequence[str]] | None = None, store_history: bool = True):
     self.dbc_name: str = dbc_name
     self.bus: int = bus
     self.dbc = DBC(dbc_name)
+    self._store_history = store_history
     self._signal_selection: dict[int, frozenset[str]] = {}
     for key, names in (signals or {}).items():
       message = self.dbc.addr_to_msg.get(int(key)) if isinstance(key, numbers.Number) else self.dbc.name_to_msg.get(key)
@@ -212,6 +222,7 @@ class CANParser:
       size=msg.size,
       signals=decoded_signals,
       ignore_alive=freq is not None and math.isnan(freq),
+      store_history=self._store_history,
     )
     if freq is not None and freq > 0:
       state.frequency = freq
@@ -225,12 +236,14 @@ class CANParser:
 
   @property
   def bus_timeout(self) -> bool:
-    ignore_alive = all(s.ignore_alive for s in self.message_states.values())
+    elapsed = self._last_update_nanos - self.last_nonempty_nanos
+    if elapsed <= 0 or all(s.ignore_alive for s in self.message_states.values()):
+      return False
     bus_timeout_threshold = 500 * 1_000_000
     for st in self.message_states.values():
-      if st.timeout_threshold > 0:
-        bus_timeout_threshold = min(bus_timeout_threshold, st.timeout_threshold)
-    return ((self._last_update_nanos - self.last_nonempty_nanos) > bus_timeout_threshold) and not ignore_alive
+      if 0 < st.timeout_threshold < bus_timeout_threshold:
+        bus_timeout_threshold = st.timeout_threshold
+    return elapsed > bus_timeout_threshold
 
   @property
   def can_valid(self) -> bool:
@@ -259,9 +272,10 @@ class CANParser:
     if strings and not isinstance(strings[0], list | tuple):
       strings = [strings]
 
-    for addr in self.addresses:
-      for values in self.vl_all[addr].values():
-        values.clear()
+    if self._store_history:
+      for addr in self.addresses:
+        for values in self.vl_all[addr].values():
+          values.clear()
 
     updated_addrs: set[int] = set()
     for entry in strings:
@@ -279,14 +293,18 @@ class CANParser:
           updated_addrs.add(address)
 
           vl_addr = self.vl[address]
-          vl_all_addr = self.vl_all[address]
           ts_addr = self.ts_nanos[address]
-
+          names = self._signal_names[address]
           stamp = state.timestamps[-1]
-          for name, value, series in zip(self._signal_names[address], state.vals, state.all_vals):
-            vl_addr[name] = value
-            vl_all_addr[name] = series
-            ts_addr[name] = stamp
+          if self._store_history:
+            vl_all_addr = self.vl_all[address]
+            for name, value, series in zip(names, state.vals, state.all_vals):
+              vl_addr[name] = value
+              vl_all_addr[name] = series
+              ts_addr[name] = stamp
+          else:
+            vl_addr.update(zip(names, state.vals))
+            ts_addr.update(dict.fromkeys(names, stamp))
 
       if not bus_empty:
         self.last_nonempty_nanos = t
