@@ -11,6 +11,22 @@ from opendbc.car.volkswagen.values import DBC, CanBus, NetworkLocation, Transmis
 
 ButtonType = structs.CarState.ButtonEvent.Type
 MQB_SELECTOR_TRANSITION_NS = 120_000_000
+
+# GRA_ACC_01.GRA_ButtonTypeInfo of the multifunction steering wheel controls with a push-button O/I main switch
+MQB_STEERING_WHEEL_BUTTONS = 5
+
+
+def mqb_wheel_without_cancel(gra) -> bool:
+  """True for MQB cruise controls that have no cancel button: steering wheel buttons with a push-button O/I
+  main switch and a limiter (mode) button where the cancel button would be.
+
+  In public commaCarSegments logs (166 owners, 25 MQB models) this combination was 96 owners, none of whom
+  pressed cancel. The same wheel without a limiter button has a working cancel button, and stalks have a
+  latching main switch and a cancel position, so both are excluded.
+  """
+  return (gra["GRA_Typ_Hauptschalter"] == 1 and gra["GRA_LIM_Taste_verfuegbar"] == 1 and
+          gra["GRA_ButtonTypeInfo"] == MQB_STEERING_WHEEL_BUTTONS)
+
 MQB_ACC_FAULT_MAX_AGE_NS = 100_000_000
 
 # carState updates at 100Hz; cover the observed ~1.2s pre-fault and ~2.5s post-restart HCA lag around auto Start/Stop
@@ -37,6 +53,7 @@ class CarState(CarStateBase):
     self.eps_stock_values = False
     self.acc_type = 0
     self.travel_assist_available = False
+    self.main_switch_cancel_held = False
     self.curvature_meas = 0.
     self.mqb_non_drive_selector_ns = 0
     self.mqb_selector_transition_ns = 0
@@ -50,15 +67,34 @@ class CarState(CarStateBase):
           return True
     return False
 
-  def create_button_events(self, pt_cp, buttons):
+  def mqb_main_switch_cancels(self, gra, pressed: bool, acc_engaged: bool) -> bool:
+    """Whether the O/I main switch is currently acting as a cancel press (MQB, openpilot longitudinal only).
+
+    On wheels without a cancel button, nothing else would let the driver cancel openpilot longitudinal with a
+    button. So an O/I press counts as cancel only if it starts while the car reports its ACC engaged
+    (TSK_06), and it holds until O/I is released. It is never sent anywhere: the press always reaches the car
+    unchanged. So:
+      - engaged: O/I cancels; the car's ACC drops to standby
+      - not engaged: O/I is the car's own on/off, including the off/on that restarts ACC after a fault, and
+        produces no openpilot button event at all
+      - panda still exits controls whenever the car reports its ACC switched off, whatever openpilot does
+    No switch state is tracked here: on/off always comes from TSK_06.
+    """
+    if not pressed or not mqb_wheel_without_cancel(gra):
+      self.main_switch_cancel_held = False
+    elif acc_engaged:
+      self.main_switch_cancel_held = True
+    return self.main_switch_cancel_held
+
+  def create_button_events(self, pt_cp, buttons, acc_engaged: bool = False):
     button_events = []
 
-    # Several signals can map to one event type (e.g. cancel and the O/I switch), so a type is pressed while any is
+    # More than one signal can map to one event type (cancel and the O/I switch); a type is pressed while any is
     states: dict = {}
     for button in buttons:
       pressed = pt_cp.vl[button.can_addr][button.can_msg] in button.values
-      if button.can_msg == "GRA_Hauptschalter" and not pt_cp.vl[button.can_addr]["GRA_Typ_Hauptschalter"]:
-        pressed = False  # a latched (stalk) main switch reports on/off, not a press, and those stalks have a cancel
+      if button.can_msg == "GRA_Hauptschalter":
+        pressed = self.mqb_main_switch_cancels(pt_cp.vl[button.can_addr], pressed, acc_engaged)
       states[button.event_type] = states.get(button.event_type, False) or pressed
 
     for event_type, state in states.items():
@@ -201,7 +237,7 @@ class CarState(CarStateBase):
     self.ldw_stock_values = cam_cp.vl["LDW_02"] if self.CP.networkLocation == NetworkLocation.fwdCamera else {}
     self.gra_stock_values = pt_cp.vl["GRA_ACC_01"]
 
-    ret.buttonEvents = self.create_button_events(pt_cp, self.CCP.BUTTONS)
+    ret.buttonEvents = self.create_button_events(pt_cp, self.CCP.BUTTONS, acc_engaged=ret.cruiseState.enabled)
 
     ret.lowSpeedAlert = self.update_low_speed_alert(ret.vEgo)
 

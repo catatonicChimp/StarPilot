@@ -293,34 +293,65 @@ class TestVolkswagenPlatformConfigs(unittest.TestCase):
 
 
 class TestVolkswagenMqbMainSwitchCancel(unittest.TestCase):
+  # (GRA_Typ_Hauptschalter, GRA_LIM_Taste_verfuegbar, GRA_ButtonTypeInfo) of the control sets in public logs
+  WHEEL_NO_CANCEL = (1, 1, 5)    # steering wheel, limiter button in place of cancel
+  WHEEL_WITH_CANCEL = (1, 0, 5)  # steering wheel with a cancel button
+  STALKS = ((0, 1, 2), (0, 0, 2), (0, 0, 1))
+
   @staticmethod
-  def _cancel_events(frames, alpha_long=True, push_button=True):
+  def _make_state(alpha_long=True):
     CP = CarInterface.get_params(CAR.VOLKSWAGEN_GOLF_MK7, {bus: {} for bus in range(8)}, [], alpha_long, False, False)
-    buttons = CCP(CP).BUTTONS
     CS = CarState.__new__(CarState)
-    CS.button_states = {button.event_type: False for button in buttons}
+    CS.CCP = CCP(CP)
+    CS.button_states = {button.event_type: False for button in CS.CCP.BUTTONS}
+    CS.main_switch_cancel_held = False
+    return CS
+
+  def _cancel_events(self, frames, controls=WHEEL_NO_CANCEL, alpha_long=True):
+    """frames: (GRA_Abbrechen, GRA_Hauptschalter, car ACC engaged). Returns the cancel events of each frame."""
+    CS = self._make_state(alpha_long)
+    typ, lim, button_type = controls
     released = ("GRA_Tip_Setzen", "GRA_Tip_Wiederaufnahme", "GRA_Tip_Hoch", "GRA_Tip_Runter", "GRA_Verstellung_Zeitluecke")
     events = []
-    for abbrechen, hauptschalter in frames:
+    for abbrechen, hauptschalter, engaged in frames:
       gra = dict.fromkeys(released, 0) | {"GRA_Abbrechen": abbrechen, "GRA_Hauptschalter": hauptschalter,
-                                              "GRA_Typ_Hauptschalter": int(push_button)}
-      button_events = CS.create_button_events(SimpleNamespace(vl={"GRA_ACC_01": gra}), buttons)
+                                          "GRA_Typ_Hauptschalter": typ, "GRA_LIM_Taste_verfuegbar": lim,
+                                          "GRA_ButtonTypeInfo": button_type}
+      button_events = CS.create_button_events(SimpleNamespace(vl={"GRA_ACC_01": gra}), CS.CCP.BUTTONS, acc_engaged=engaged)
       events.append([be.pressed for be in button_events if be.type == structs.CarState.ButtonEvent.Type.cancel])
     return events
 
-  def test_main_switch_cancels_under_openpilot_long(self):
-    # Some MFL wheels have no cancel button, and nothing else acts on O/I under openpilot long
-    self.assertEqual(self._cancel_events([(0, 0), (0, 1), (0, 1), (0, 0)]), [[], [True], [], [False]])
+  def test_main_switch_cancels_while_engaged(self):
+    # The car drops its ACC to standby during the press; the press still counts until O/I is released
+    self.assertEqual(self._cancel_events([(0, 0, True), (0, 1, True), (0, 1, False), (0, 0, False)]),
+                     [[], [True], [], [False]])
+
+  def test_main_switch_passes_through_when_not_engaged(self):
+    # Off/on (including the cycle that restarts ACC after a fault) is the car's own: no openpilot event at all
+    self.assertEqual(self._cancel_events([(0, 1, False), (0, 0, False), (0, 1, False), (0, 0, False)]),
+                     [[], [], [], []])
+
+  def test_only_wheels_without_cancel_use_main_switch(self):
+    press = [(0, 0, True), (0, 1, True), (0, 0, True)]
+    self.assertEqual(self._cancel_events(press, self.WHEEL_NO_CANCEL), [[], [True], [False]])
+    for controls in (self.WHEEL_WITH_CANCEL, *self.STALKS):
+      with self.subTest(controls=controls):
+        self.assertEqual(self._cancel_events(press, controls), [[], [], []])
+
+  def test_real_cancel_button_unchanged(self):
+    for controls in (self.WHEEL_WITH_CANCEL, *self.STALKS):
+      with self.subTest(controls=controls):
+        # Stalks hold a latching main switch at 1 while on; their cancel must still edge
+        self.assertEqual(self._cancel_events([(0, 1, True), (1, 1, True), (0, 1, False)], controls),
+                         [[], [True], [False]])
 
   def test_overlapping_cancel_signals_are_one_press(self):
-    self.assertEqual(self._cancel_events([(1, 0), (1, 1), (0, 1), (0, 0)]), [[True], [], [], [False]])
-
-  def test_latched_main_switch_is_not_cancel(self):
-    # A latched stalk switch holds GRA_Hauptschalter at 1 while on; the stalk's own cancel must still edge
-    self.assertEqual(self._cancel_events([(0, 1), (1, 1), (0, 1), (0, 0)], push_button=False), [[], [True], [False], []])
+    self.assertEqual(self._cancel_events([(1, 0, True), (1, 1, True), (0, 1, False), (0, 0, False)]),
+                     [[True], [], [], [False]])
 
   def test_main_switch_untouched_with_stock_long(self):
-    self.assertEqual(self._cancel_events([(0, 0), (0, 1), (0, 0)], alpha_long=False), [[], [], []])
+    self.assertEqual(self._cancel_events([(0, 0, True), (0, 1, True), (0, 0, True)], alpha_long=False), [[], [], []])
+    self.assertNotIn("GRA_Hauptschalter", [b.can_msg for b in self._make_state(alpha_long=False).CCP.BUTTONS])
 class TestVolkswagenMqbSetSpeedMarker(unittest.TestCase):
   @staticmethod
   def hud(status, reached=False):

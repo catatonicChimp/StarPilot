@@ -176,9 +176,8 @@ class CarControllerParams:
           Button(structs.CarState.ButtonEvent.Type.gapAdjustCruise, "GRA_ACC_01", "GRA_Verstellung_Zeitluecke", [1, 3]),
         ]
         if CP.openpilotLongitudinalControl:
-          # Under openpilot long nothing acts on the main switch (O/I): the stock radar that would switch ACC off is
-          # replaced, and MFL wheels with ACC and a limiter (mode) button have no cancel button. Treat an O/I press
-          # as cancel; Set/Resume re-engage. Only push-button switches count (GRA_Typ_Hauptschalter, see carstate).
+          # The O/I main switch can act as cancel on steering wheels that have no cancel button. CarState decides
+          # per press whether it does (mqb_main_switch_cancels); otherwise this entry never reports a press.
           self.BUTTONS.append(Button(structs.CarState.ButtonEvent.Type.cancel, "GRA_ACC_01", "GRA_Hauptschalter", [1]))
 
       self.LDW_MESSAGES = {
