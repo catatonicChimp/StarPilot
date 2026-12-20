@@ -100,6 +100,9 @@ DESCRIPTIONS = {
   'SLCOverrideMode': ('Cruise uses this target when you lift off the accelerator. ' +
                       'Holding your speed uses the highest speed you reached, up to SET.'),
   'SLCWheelOverride': 'Press + to raise SET past the adjusted limit and use your new SET speed.',
+  'VolkswagenSlcSetSpeed': ('Volkswagen with StarPilot longitudinal. An accepted limit plus offset becomes your SET speed, up or ' +
+                            'down, on the dash and the comma. Press + or − to change SET; your SET holds until the next limit. ' +
+                            'Off: limits cap the car below your SET speed instead.'),
   'ShowSpeedLimits': 'Shows recognized speed-limit signs on the driving screen.',
   'SLCConfirmation': ('Off adopts new limits automatically. Both, Higher only, and Lower only prompt relative to the last accepted limit. ' +
                       '+ accepts and − declines within 30 seconds.'),

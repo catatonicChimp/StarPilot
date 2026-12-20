@@ -4,7 +4,7 @@ import math
 import uuid
 from dataclasses import dataclass, replace
 
-from opendbc.car.tesla.speed_sync import selected as tesla_set_speed_selected
+from openpilot.starpilot.speed_limits.set_speed_rule import selected as set_speed_rule_selected
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal.services import SERVICE_LIST
 from openpilot.selfdrive.car.cruise import V_CRUISE_MIN, V_CRUISE_MAX
@@ -553,9 +553,9 @@ class Runtime:
 
   def step(self, sm, CP, *, now_ns: int, now_boot_ns: int | None = None, request: Action | None = None,
            cruise_event: CruiseEvent | None = None, confirmation_grace_ns: int = 0, wheel_override_blocked: bool = False) -> Output:
-    # Tesla set-speed rule: on a Model 3/Y whose software SET is mirrored to the car, SLC writes SET (limit plus
-    # offset) through card instead of capping beneath it. The planner host follows the saved switch.
-    self.set_speed_rule = bool(self.settings.set_speed_rule and tesla_set_speed_selected(CP))
+    # Set-speed rule: on a Model 3/Y whose software SET is mirrored to the car, or a VW MQB on StarPilot longitudinal,
+    # SLC writes SET (limit plus offset) through card instead of capping beneath it. The planner host follows the switch.
+    self.set_speed_rule = bool(self.settings.set_speed_rule and set_speed_rule_selected(CP))
     old_pending = self.state.acceptance.pending
     if self.command_status == 'issued' and now_ns > self.command_expiry_ns:
       self.command_status = 'expired'

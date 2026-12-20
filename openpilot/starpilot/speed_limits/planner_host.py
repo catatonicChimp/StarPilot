@@ -5,8 +5,7 @@ import secrets
 import time
 from dataclasses import replace
 
-from opendbc.car.tesla.speed_sync import selected as tesla_set_speed_selected
-from openpilot.starpilot.car.tesla import set_speed as tesla_set_speed
+from openpilot.starpilot.speed_limits import set_speed_rule
 from openpilot.cereal import messaging
 from openpilot.cereal.services import SERVICE_LIST
 from openpilot.starpilot.feature_runtime import enabled as feature_enabled, slc_runtime_settings, vision_control_enabled
@@ -30,8 +29,9 @@ class SavedSlcLifecycle:
     self.runtime = None
     self.configuration = None
     self.last_refresh_ns = None
-    # Tesla set-speed rule: SLC's set-speed commands for card, from whichever planner hosts this lifecycle.
-    self.command_sock = messaging.pub_sock('slcCruiseCommand') if tesla_set_speed_selected(cp) else None
+    # Set-speed rule (that Tesla, or a VW MQB on StarPilot longitudinal): SLC's set-speed commands for card, from
+    # whichever planner hosts this lifecycle.
+    self.command_sock = messaging.pub_sock('slcCruiseCommand') if set_speed_rule.selected(cp) else None
 
   def source_services(self):
     services = ['slcDashboardObservation', 'slcVisionObservation', 'mapdOut']
@@ -48,8 +48,8 @@ class SavedSlcLifecycle:
     saved_slc = read_slc_settings(self.params)
     admitted = feature_enabled(self.params, self.cp, 'slc', self.environment, saved_slc=saved_slc)
     settings = slc_runtime_settings(self.params, self.cp, self.environment, saved_slc=saved_slc)
-    if self.command_sock is not None and tesla_set_speed.active(self.params, self.cp):
-      # Tesla set-speed rule: SLC writes SET through card. Early adoption writes SET early (runtime._command), and the
+    if self.command_sock is not None and set_speed_rule.active(self.params, self.cp):
+      # Set-speed rule: SLC writes SET through card. Early adoption writes SET early (runtime._command), and the
       # accelerator-override choice is applied by card, which owns SET (tesla_set_speed_card.pedal_hold).
       settings = replace(settings, set_speed_rule=True)
     vision = admitted and feature_enabled(self.params, self.cp, 'vision', self.environment, saved_slc=saved_slc)

@@ -52,6 +52,7 @@ from openpilot.starpilot.ui.vehicle_feature_rows import vehicle_rows
 from openpilot.starpilot.ui.feature_settings_state import (
   FeaturePage, FeatureRow, FeatureSettingsRequest, FeatureSettingsState, SettingLevel, SLC_CONFIRM_ACTIONS, SLC_OFFSET_KEYS, TORQUE_CONFIRM_ACTIONS,
 )
+from openpilot.starpilot.speed_limits import set_speed_rule
 from openpilot.starpilot.speed_limits.offset_document import MPH_TO_MPS
 from openpilot.starpilot.speed_limits.runtime_settings import (
   ADVANCE_BYTES, ADVANCE_KEYS, CONFIRMATION_CHOICES,
@@ -1152,6 +1153,10 @@ class FeatureSettingsOwner:
       if cp is not None and not cp.pcmCruise:
         rows.append(self._bool_row(WHEEL_OVERRIDE_KEY, "Override speed limit with +", allowed and control == "1",
                                    reason="Press + to raise SET past the adjusted limit and use your new SET speed."))
+      if cp is not None and set_speed_rule.vw_selected(cp):
+        rows.append(self._bool_row(set_speed_rule.VW_PARAM, "Set speed follows the limit", allowed and control == "1",
+                                   reason="An accepted limit plus offset becomes your SET speed. + and − change SET " +
+                                          "until the next limit"))
       source_capability = self._source_capability()
       vision_dev, maps_available = source_capability
       source_allowed = configurable and self.authority("preferences")
@@ -1741,6 +1746,11 @@ class FeatureSettingsOwner:
           return False
         if key == "SpeedLimitController" and request.value == "On" and not self.slc_offsets.ready_to_enable():
           return False
+        if key == set_speed_rule.VW_PARAM:
+          cp = self.vehicle_params()
+          if (cp is None or not set_speed_rule.vw_selected(cp) or not self.longitudinal_available() or
+              request.value == "On" and self._raw("SpeedLimitController") != b"1"):
+            return False
         if key in ("SLCOnEngage", WHEEL_OVERRIDE_KEY):
           cp = self.vehicle_params()
           button_match = key == "SLCOnEngage" and hyundai_software_cruise.slc_configurable(cp, self.params)

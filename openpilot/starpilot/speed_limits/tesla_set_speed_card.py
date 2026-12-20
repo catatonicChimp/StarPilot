@@ -1,8 +1,9 @@
-"""Card side of the Tesla set-speed rule: the saved switch decides who owns SET, and SLC's qualified commands become
+"""Card side of the set-speed rule: the saved switch decides who owns SET, and SLC's qualified commands become
 software SET.
 
-Only a Model 3/Y selected by opendbc.car.tesla.speed_sync gets a receiver or reads the switch. Every other car has
-neither, so nothing here subscribes, reads or writes for it.
+Only a car selected by speed_limits/set_speed_rule.py gets a receiver or reads a switch: a Model 3/Y selected by
+opendbc.car.tesla.speed_sync, or a VW MQB with StarPilot longitudinal. Every other car has neither, so nothing here
+subscribes, reads or writes for it.
 """
 import math
 import time
@@ -14,7 +15,7 @@ from openpilot.common.constants import CV
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_MIN, slc_target_kph
 from openpilot.starpilot.car.tesla import set_speed
 from openpilot.starpilot.saved_source import read_saved
-from openpilot.starpilot.speed_limits import physical_actions
+from openpilot.starpilot.speed_limits import physical_actions, set_speed_rule
 from openpilot.starpilot.speed_limits.runtime_settings import PEDAL_OVERRIDE_KEY, PedalOverride
 
 PEDAL_HOLD = str(int(PedalOverride.SPEED_REACHED)).encode()
@@ -34,21 +35,30 @@ def refresh(card) -> None:
   set speed on that frame either way, so nothing jumps."""
   if selected(card.CP):
     card.v_cruise_helper.tesla_set_speed = set_speed.active(card.params, card.CP)
-    # After an accelerator override: card applies "Hold the speed you reached", because card owns SET here.
-    card.v_cruise_helper.tesla_pedal_hold = read_saved(card.params, PEDAL_OVERRIDE_KEY, 1) == (PEDAL_HOLD, True)
+  elif set_speed_rule.vw_selected(card.CP):
+    card.v_cruise_helper.slc_set_speed = set_speed_rule.vw_requested(card.params)
+  else:
+    return
+  # After an accelerator override: card applies "Hold the speed you reached", because card owns SET here.
+  card.v_cruise_helper.tesla_pedal_hold = read_saved(card.params, PEDAL_OVERRIDE_KEY, 1) == (PEDAL_HOLD, True)
 
 
 def attach(card) -> Receiver | None:
   """Read the switch, and return the command receiver for a car where SLC may write SET, else None."""
   refresh(card)
-  if not (card.slc_transport_available and selected(card.CP)):
+  if not (card.slc_transport_available and set_speed_rule.selected(card.CP)):
     return None
   return Receiver(messaging.sub_sock('slcCruiseCommand', conflate=False))
 
 
+def owns_set(helper) -> bool:
+  """The switch is on: SLC's commands are written into this car's software SET."""
+  return bool(helper.tesla_set_speed or getattr(helper, 'slc_set_speed', False))
+
+
 def rule(card) -> bool:
   """SLC writes SET on this car now."""
-  return bool(getattr(card, 'slc_set_speed', None) is not None and card.v_cruise_helper.tesla_set_speed)
+  return bool(getattr(card, 'slc_set_speed', None) is not None and owns_set(card.v_cruise_helper))
 
 
 def apply_driver_steps(card, CS, *, enabled: bool) -> None:
@@ -131,8 +141,8 @@ def apply_commands(card, CS, observation, now_ns: int, *, long_active: bool, aft
       break
     if card.slc_replay and message.valid:
       receiver.commands.append(message)
-  if not helper.tesla_set_speed:
-    receiver.commands.clear()  # the switch is off: the car owns SET
+  if not owns_set(helper):
+    receiver.commands.clear()  # the switch is off: the driver's SET stands, capped by the limit
     receiver.pedal_peak_mps = 0.
     return
   held = pedal_hold(card, CS, now_ns)

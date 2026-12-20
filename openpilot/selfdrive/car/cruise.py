@@ -66,8 +66,12 @@ class VCruiseHelper:
     # Tesla Model 3/Y with Comma can set speed on Tesla dashboard on: the comma owns SET and the car's is scrolled to
     # match. Card keeps this current from the saved switch (speed_limits/tesla_set_speed_card.py).
     self.tesla_set_speed = False
-    self.tesla_pedal_hold = False  # After an accelerator override: Hold the speed you reached, applied by card there
-    self.slc_pcm = False  # live Speed Limit Controller writes SET on that Tesla
+    # VW MQB with StarPilot longitudinal and its switch on: SLC writes SET through card, as on that Tesla. The comma
+    # already owns SET there, so unlike tesla_set_speed the car's own reported set speed is never read back.
+    self.slc_set_speed = False
+    # After an accelerator override: Hold the speed you reached, applied by card on either car
+    self.tesla_pedal_hold = False
+    self.slc_pcm = False  # live Speed Limit Controller writes SET (that Tesla, or the VW)
     self.intervals = CruiseIntervals()
     self.low_speed_on_set = False
     self.v_cruise_kph = V_CRUISE_UNSET
@@ -96,7 +100,7 @@ class VCruiseHelper:
     stock_software = subaru_software_selected(self.CP) or self.hyundai_software_cruise or self.tesla_set_speed
     pcm_cruise = self.CP.pcmCruise
     software_cruise = not pcm_cruise or stock_software
-    self.slc_pcm = bool(slc_enabled and self.tesla_set_speed)
+    self.slc_pcm = bool(slc_enabled and (self.tesla_set_speed or self.slc_set_speed))
     self.slc_cruise_change = None
     self.slc_consumed_button = None
     self.slc_released_suppressed = False

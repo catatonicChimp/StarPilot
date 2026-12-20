@@ -681,6 +681,30 @@ class FeatureSettingsOwnerTests(FeatureSettingsOwnerFixture):
     self.assertTrue(self.owner.apply(request))
     self.assertTrue(self.params.get_bool('SLCWheelOverride'))
 
+  def test_vw_set_speed_switch_is_off_and_only_offered_on_a_vw_mqb_with_starpilot_longitudinal(self):
+    from opendbc.car.structs import car
+    from opendbc.car.volkswagen.values import VolkswagenFlags
+    cp = car.CarParams(carFingerprint=self.fingerprint, brand='volkswagen', openpilotLongitudinalControl=True, pcmCruise=False)
+    self.owner.vehicle_params = lambda: cp
+    self.params.put_bool('SpeedLimitController', True, block=True)
+    row = self._row('slc', 'VolkswagenSlcSetSpeed')
+    self.assertEqual((row.label, row.value, row.default_value), ('Set speed follows the limit', 'Off', 'Off'))
+    self.assertTrue(row.available)
+    request = required_change(row)
+    self.params.put_bool('SpeedLimitController', False, block=True)
+    self.assertFalse(self.owner.apply(request), 'needs the Speed Limit Controller on')
+    self.params.put_bool('SpeedLimitController', True, block=True)
+    for other in ({'pcmCruise': True, 'openpilotLongitudinalControl': False}, {'flags': int(VolkswagenFlags.PQ)},
+                  {'brand': 'toyota'}):
+      self.owner.vehicle_params = lambda other=other: car.CarParams(
+        **{'carFingerprint': self.fingerprint, 'brand': 'volkswagen', 'openpilotLongitudinalControl': True, 'pcmCruise': False, **other})
+      state = self.owner.snapshot('slc', parked=True, system_long=True, lateral_context=True, metric=False)
+      self.assertNotIn('VolkswagenSlcSetSpeed', [row.key for row in state.rows])
+      self.assertFalse(self.owner.apply(request))
+    self.owner.vehicle_params = lambda: cp
+    self.assertTrue(self.owner.apply(request))
+    self.assertTrue(self.params.get_bool('VolkswagenSlcSetSpeed'))
+
   def test_limit_sign_preference_needs_parked_authority_not_long_control_or_vehicle(self):
     self.fingerprint = None
     self.owner = FeatureSettingsOwner(self.params, lambda group: self.allowed and group == "preferences",
