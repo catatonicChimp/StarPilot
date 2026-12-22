@@ -17,6 +17,7 @@ from openpilot.starpilot.aol.wire import INTENT_SERVICE
 from openpilot.starpilot.audio.alert_volume import ACC_ENGAGE_VOLUME, AOL_ENGAGE_VOLUME, AUTO, VOLUMES, effective_volume, read_volume
 from openpilot.starpilot.audio.axis_alerts import AxisAlerts
 from openpilot.starpilot.audio.sound_pack import PACK_ROOT, SoundPackLoader, migrate_removed_selection
+from openpilot.starpilot.audio.speed_limit_prompt import SERVICE as SPEED_LIMIT_SERVICE
 
 SAMPLE_RATE = 48000
 SAMPLE_BUFFER = 4096 # (approx 100ms)
@@ -268,6 +269,10 @@ class Soundd:
         self.warning_mute_allowed = state.alertType.endswith('/softDisable')
       now_ns = time.monotonic_ns()
       new_alert = self.axis_alerts.update(sm, new_alert, now_ns)
+      limit_prompt = self.axis_alerts.speed_limit_prompt
+      if new_alert == AudibleAlert.none and limit_prompt.waiting(sm, now_ns) and self.current_alert == AudibleAlert.none:
+        limit_prompt.announce()
+        new_alert = AudibleAlert.prompt
       if self.axis_alerts.chime_volume != ACC_ENGAGE_VOLUME:
         self.update_alert(new_alert, chime_volume=self.axis_alerts.chime_volume)
       else:
@@ -328,7 +333,7 @@ class Soundd:
     import sounddevice as sd
     micd.patch_sounddevice(sd)
 
-    sm = messaging.SubMaster(['selfdriveState', 'soundPressure', 'aolAxisState', INTENT_SERVICE])
+    sm = messaging.SubMaster(['selfdriveState', 'soundPressure', 'aolAxisState', INTENT_SERVICE, SPEED_LIMIT_SERVICE])
 
     from openpilot.starpilot.audio.starport_alerts import AlertTap
     alert_tap = AlertTap()

@@ -2,6 +2,7 @@ from openpilot.cereal import log
 from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS, current_axis, current_intent
 from openpilot.starpilot.aol.wire import INTENT_SERVICE
 from openpilot.starpilot.audio.alert_volume import ACC_ENGAGE_VOLUME, AOL_ENGAGE_VOLUME
+from openpilot.starpilot.audio.speed_limit_prompt import SpeedLimitPrompt
 
 AudibleAlert = log.SelfdriveState.AudibleAlert
 COALESCE_NS = 250_000_000
@@ -95,6 +96,7 @@ class AxisAlerts:
   def __init__(self):
     self.lateral = _LateralTransition()
     self.longitudinal = _Transition()
+    self.speed_limit_prompt = SpeedLimitPrompt()
     self.last_sound = AudibleAlert.none
     self.last_sound_at = 0
     self.native_sound = AudibleAlert.none
