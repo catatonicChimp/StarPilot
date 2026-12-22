@@ -94,6 +94,7 @@ DESCRIPTIONS = {
   'ShowCSCStatus': 'Shows when Curve Speed Controller is adjusting speed on the driving screen.',
   'curve_reset': 'Deletes saved cornering learning so Curve Speed Controller can learn your preferences again.',
   'SpeedLimitController': 'Follows accepted limits plus offsets up to SET speed. Missing data uses the previous accepted limit.',
+  'SLCVisionMinimumMPH': 'Ignores speed limits below this speed when detected by the camera. Off accepts all detected speeds.',
   'SLCOnEngage': ('Starts software cruise SET at the SLC limit plus offset. ' +
                   'A limit accepted this session remains available during data gaps. Previous-drive history does not initialize SET. ' +
                   'RES restores the previous SET. Redneck Cruise lowers the new SET only when a current limit is available.'),
@@ -104,6 +105,7 @@ DESCRIPTIONS = {
                             'down, on the dash and the comma. Press + or − to change SET; your SET holds until the next limit. ' +
                             'Off: limits cap the car below your SET speed instead.'),
   'ShowSpeedLimits': 'Shows recognized speed-limit signs on the driving screen.',
+  'SLCConfirmationChime': 'Plays a chime when a new speed limit needs your confirmation. Automatic changes stay silent.',
   'SLCConfirmation': ('Off adopts new limits automatically. Both, Higher only, and Lower only prompt relative to the last accepted limit. ' +
                       '+ accepts and − declines within 30 seconds.'),
   'SLCAdvanceHigherSeconds': ('Offers higher mapped limits early using road distance and current speed. ' +
@@ -146,6 +148,8 @@ DESCRIPTIONS = {
   'StarPortDedicatedWifi': "Joins the car's Wi-Fi on a second interface so the comma stays on its home Wi-Fi or phone hotspot.",
   'TeslaWakeOnCAN': WAKE_DESCRIPTION,
   'RadarRecoveryAlert': 'Play a chime and show a brief message when a radar fault clears. You must re-engage manually.',
+  'ReduceBorderAnimations': 'Plays one sweep per change and keeps the border glow.',
+  'DisableBorderAnimations': 'Keeps the gradient without sweeps or glow. Overrides Reduce.',
   'CameraView': 'Chooses the camera view shown on the driving screen.',
   'DeveloperSidebar': 'Shows live developer metrics on the right of the Big driving screen. Off gives that space back to the road view.',
   'DriverCamera': 'Shows the driver camera while reversing.',
@@ -168,7 +172,7 @@ DESCRIPTIONS = {
   'TurnOffCommaScreen': 'Pauses comma UI rendering to reduce CPU and GPU use. Tap once to wake the screen.',
   'LoudBlindspotAlert': 'Chimes once for a vehicle in the blind spot on the side you’re signaling toward.',
   'LoudBlindspotAlertMuteAtStandstill': 'Mutes Blindspot Alert While Lateral Is Off when stopped or moving below 1 mph.',
-  'LoudBlindspotAlertWhenDisengaged': ('Chimes once when signaling toward an occupied blind spot with steering assistance off or paused. '
+  'LoudBlindspotAlertWhenDisengaged': ('Chimes once when signaling toward an occupied blind spot with steering assistance off or paused. ' +
                                       'Works independently of Loud Blindspot Alert.'),
   'SoundPack': 'Chooses the sounds used for driving alerts and chimes.',
   'WarningImmediateVolume': 'Sets the starting volume of immediate warnings. 0% mutes soft-disable sounds. Emergency warnings remain audible.',

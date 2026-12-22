@@ -1,3 +1,5 @@
+import math
+
 import numpy as np
 
 from opendbc.car.crc import CRC8H2F
@@ -218,7 +220,7 @@ class LeadIcon:
     self.position = 0.
 
   def update(self, lead_distance, v_ego):
-    if lead_distance <= 0:
+    if not math.isfinite(lead_distance) or lead_distance <= 0 or not math.isfinite(v_ego) or v_ego < 0:
       self.notch = None
       return 0
 

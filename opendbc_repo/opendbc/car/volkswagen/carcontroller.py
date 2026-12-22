@@ -62,8 +62,9 @@ class CarController(CarControllerBase):
     self.accel_last = 0.
     self.set_speed_reached = False
     self.stopping_distance = None
+    self.lead_icon = mqbcan.LeadIcon(self.CCP.ACC_HUD_STEP * DT_CTRL) if self.mqb_hud and CP.openpilotLongitudinalControl else None
+    self.hud_lead_distance_m = 0.
     self.lead_distance_bars_last = None
-    self.lead_icon = mqbcan.LeadIcon(self.CCP.ACC_HUD_STEP * DT_CTRL)
     self.distance_bar_frame = 0
     self.gra_acc_counter_last = None
     self.hca_mitigation = HCAMitigation(self.CCP)
@@ -232,13 +233,12 @@ class CarController(CarControllerBase):
       else:
         lead_distance = 0
         fcw_alert = hud_control.visualAlert == VisualAlert.fcw
-        lead_visible = hud_control.leadVisible and self.frame * DT_CTRL > 1.0  # Don't display lead until we know the scaling factor
-        icon_position = self.lead_icon.update(hud_control.leadDistance if lead_visible else 0., CS.out.vEgo)
+        lead_visible = hud_control.leadVisible and self.frame * DT_CTRL > 1.0
+        icon_position = 0
+        if self.lead_icon is not None and CS.upscale_lead_car_signal:
+          icon_position = self.lead_icon.update(self.hud_lead_distance_m if lead_visible else 0., CS.out.vEgo)
         if lead_visible:
-          if CS.upscale_lead_car_signal and icon_position > 0:
-            lead_distance = icon_position
-          else:
-            lead_distance = 512 if CS.upscale_lead_car_signal else 8
+          lead_distance = icon_position if CS.upscale_lead_car_signal and icon_position > 0 else (512 if CS.upscale_lead_car_signal else 8)
         acc_hud_status = self.CCS.acc_hud_status_value(CS.out.cruiseState.available, CS.out.accFaulted, CC.longActive,
                                                        self.gas_override)
         # FIXME: PQ may need to use the on-the-wire mph/kmh toggle to fix rounding errors

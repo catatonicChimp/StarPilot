@@ -189,8 +189,7 @@ class Controls:
     ] + (['aolAxisState', 'aolSafetyWire'] if self.aol_replay or self.ordinary_axis_ack_required else [])
     optional = list(
       dict.fromkeys(
-        self.longitudinal_inputs.optional_services + ['starpilotCarState', 'deviceState', 'autoSteeringLearning', 'starpilotSteeringTracking', 'pandaStates'] +
-        (['radarState'] if self.CP.brand == 'volkswagen' else [])
+        self.longitudinal_inputs.optional_services + ['starpilotCarState', 'deviceState', 'autoSteeringLearning', 'starpilotSteeringTracking', 'pandaStates']
       )
     )
     if optional:
@@ -542,8 +541,9 @@ class Controls:
       diagnostic_onset = bool(CC.latActive)
 
     pause_now_ns = int(self.sm.logMonoTime['carState']) if replay else time.monotonic_ns()
-    if getattr(self, "live_steering_preferences", None) is not None:
-      self.lateral_pause.apply_settings(self.live_steering_preferences.current.pause)
+    preferences = getattr(self, "live_steering_preferences", None)
+    if preferences is not None:
+      self.lateral_pause.apply_settings(preferences.current.pause)
     else:
       self.lateral_pause.refresh(pause_now_ns)
     pause_allowed = True
@@ -707,7 +707,8 @@ class Controls:
       lateral_active=CC.latActive, curvature=self.curvature)
     automatic_turn = self.turn_initiation_preferences.sample(lane_policy_now_ns,
       signaling=bool(CS.leftBlinker or CS.rightBlinker), maneuver_active=lane_change_active)
-    turn_admitted = self.turn_unlock.permits(unlocked=unlocked, automatic=automatic_turn,
+    resume_turn = self.turn_unlock.slow_turn or self.turn_unlock.measured_turn
+    turn_ready = self.turn_unlock.permits(unlocked=unlocked or resume_turn, automatic=automatic_turn,
       lateral_ready=CC.latActive and not CS.steeringPressed and self.sm.all_checks(['modelV2', 'longitudinalPlan']),
       stopping=model_action.shouldStop or long_plan.shouldStop, driver_braking=CS.brakePressed,
       blindspot=CS.leftBlindspot if direction < 0 else CS.rightBlindspot)
@@ -720,6 +721,7 @@ class Controls:
       and not CS.steerFaultPermanent
       and CS.gearShifter in (car.CarState.GearShifter.drive, car.CarState.GearShifter.low)
     )
+    turn_admitted = turn_ready and unlocked
     if self.turn_unlock.departure and (not assist or self.turn_unlock.rolling_turn):
       new_desired_curvature = self.turn_unlock.departure_curvature(
         CS, model_v2, new_desired_curvature,
@@ -727,6 +729,12 @@ class Controls:
                       rolling and not self.sm.valid['lateralManeuverPlan']))
     # Keep the dedicated crawl hold separate from the shared rolling ramp.
     turn_admitted = turn_admitted and not self.turn_unlock.rolling_turn
+    if resume_turn or self.turn_unlock.resume_count:
+      new_desired_curvature = self.turn_unlock.resume_curvature(
+        CS, model_v2, new_desired_curvature,
+        admitted=bool(turn_ready and automatic_turn and self.vehicle_startup_preferences.turn_assist and
+                      rolling and not self.sm.valid['lateralManeuverPlan'] and not (assist and turn_admitted) and
+                      new_desired_curvature == model_action.desiredCurvature))
     if assist_ready and rolling and not CS.standstill:
       self.model_turn_assist.curvature = self.curvature
       self.model_turn_assist.twitch_guard_armed = update_twitch_guard(self.model_turn_assist.twitch_guard_armed, v_ego, CS.standstill)
@@ -1007,11 +1015,6 @@ class Controls:
     hudControl.lanesVisible = CC.enabled
     hudControl.leadVisible = self.longitudinal_inputs.lead_visible(self.sm['longitudinalPlan'].hasLead)
     hudControl.leadDistanceBars = self.sm['selfdriveState'].personality.raw + 1
-    if self.CP.brand == 'volkswagen' and hudControl.leadVisible and self.sm.valid['radarState']:
-      # Display only (VW MQB cluster lead icon): openpilot's lead distance, engaged or not
-      lead_one = self.sm['radarState'].leadOne
-      if lead_one.present:
-        hudControl.leadDistance = float(lead_one.dRel)
     hudControl.visualAlert = self.sm['selfdriveState'].alertHudVisual
 
     if self.CP.carFingerprint in SUBARU_2025_LINE_CARS:
