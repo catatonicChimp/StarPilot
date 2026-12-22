@@ -209,8 +209,13 @@ class TransportPauseFeedback(HondaTransportPause):
       cs.gearShifter in (structs.CarState.GearShifter.drive, structs.CarState.GearShifter.sport,
                         structs.CarState.GearShifter.eco, structs.CarState.GearShifter.manumatic))
     volkswagen_brake = volkswagen_brake_context and cs.brakePressed
+    # Panda can withdraw LONG one Card cycle before the brake is parsed. Keep the armed LAT
+    # that Panda still grants, as when selfdrived sees the withdrawal first. LONG stays off,
+    # and selfdrived's controlsAllowed counter still faults a withdrawal nothing explains.
+    volkswagen_early_brake = bool(volkswagen_brake_context and axis.longitudinalActive and
+      0 <= now_ns - self.healthy_feedback_ns <= AXIS_MAX_AGE_NS)
     volkswagen_withdrawal = bool(volkswagen_long and cs.cruiseState.available and
-      (volkswagen_brake or physical_cancel(cs, cp) or volkswagen_cancel or
+      (volkswagen_brake or volkswagen_early_brake or physical_cancel(cs, cp) or volkswagen_cancel or
        0 < self.longitudinal_cancel_ns <= now_ns <= self.longitudinal_cancel_ns + SAFETY_MAX_AGE_NS or
        not axis.desiredLongitudinal and not axis.longitudinalActive))
     from openpilot.starpilot.car.tesla.aol import native_long_withdrawal_supported as tesla_long_withdrawal_supported

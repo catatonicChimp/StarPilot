@@ -44,7 +44,8 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
                                                                startup_floor_dip=False, cancel_delivery_delay=0, brake_delivery_delay=0, rushed_start=False,
                                                                heartbeat_after_can=False, brake_in_reverse=False, startup_brake=False,
                                                                startup_pcm_refresh=False, forward_camera=False, esc_case=None, selector_case=None,
-                                                               eps_after_esc=None, stacked_eps_pause=False):
+                                                               eps_after_esc=None, stacked_eps_pause=False, card_sees_native_first=False,
+                                                               native_loses_lateral=False, brake_never_parsed=False):
   pq = candidate == CAR.VOLKSWAGEN_SHARAN_MK2
   with ExitStack() as cleanup:
     cleanup.enter_context(OpenpilotPrefix())
@@ -311,7 +312,22 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
         snapshot.aolSafetyWire = encode_safety(replace(previous, observedMonoTime=stamp, validUntilMonoTime=stamp + 200_000_000,
                                                      lateralAllowed=bool(permission & 1), requestedLateral=bool(request & 1)))
         card.sm.update_msgs(stamp / 1e9, [snapshot.as_reader()])
-      if early_brake and tick == 60:
+      if card_sees_native_first and tick == 60:
+        # Panda health and permission arrive before the CAN batch that shows Card the brake.
+        from dataclasses import replace
+        from openpilot.starpilot.aol.wire import decode_safety, encode_safety
+        previous = require_value(decode_safety(card.sm['aolSafetyWire']))
+        assert request == 3 and permission == 1 and previous.lateralAllowed and previous.longitudinalAllowed
+        stamp = now - 5_000_000
+        health = messaging.new_message('pandaStates', len(card.sm['pandaStates']), valid=True, logMonoTime=stamp + 400_000)
+        health.pandaStates = card.sm['pandaStates']
+        health.pandaStates[0].controlsAllowed = bool(native.get_controls_allowed())
+        snapshot = messaging.new_message('aolSafetyWire', 0, valid=True, logMonoTime=stamp)
+        snapshot.aolSafetyWire = encode_safety(replace(previous, observedMonoTime=stamp, validUntilMonoTime=stamp + 200_000_000,
+          sourcePandaStatesMonoTime=stamp + 400_000, lateralAllowed=not native_loses_lateral, longitudinalAllowed=False,
+          pandaInventory=tuple(replace(slot, controlsAllowed=False) for slot in previous.pandaInventory)))
+        card.sm.update_msgs((stamp + 400_000) / 1e9, [health.as_reader(), snapshot.as_reader()])
+      if early_brake and (tick == 60 or brake_never_parsed and tick > 60):
         incoming = [(address, data, bus) for address, data, bus in incoming if address not in ((0x288,) if pq else (0x106, 0x3BE))]
         if pq_real_fault:
           incoming = [(address, data, bus) for address, data, bus in incoming if address != 0x3D2]
@@ -520,10 +536,23 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
           assert permission == 0 and log.OnroadEvent.EventName.controlsMismatch in sd.events.names
           assert not command.latActive and not command.longActive
           return
+        if native_loses_lateral:
+          assert not require_value(card.aol_card_intent).allowed_latch
+          assert not command.latActive and not command.longActive
+          return
         assert log.OnroadEvent.EventName.controlsMismatch not in sd.events.names, 'VW_EARLY_BRAKE_STEERING_MISMATCH'
         assert not command.longActive
         assert card.aol_card_intent is not None
         assert card.aol_card_intent.allowed_latch
+      if brake_never_parsed and tick >= 60:
+        # Only LAT may continue, and the ordinary two second mismatch counter must still end it.
+        assert not state.brakePressed and permission == 1 and not command.longActive
+        if tick == 60:
+          sd.mismatch_counter = 195
+        elif log.OnroadEvent.EventName.controlsMismatch in sd.events.names:
+          assert sd.mismatch_counter == 200 and not selfdrive.enabled and not command.latActive
+          return
+        assert tick < 66, 'VW_UNEXPLAINED_WITHDRAWAL_NEVER_FAULTED'
       if brake_held_engagement and 22 <= tick < 29:
         assert state.standstill and state.brakePressed
         assert selfdrive.state == log.SelfdriveState.OpenpilotState.preEnabled
@@ -851,6 +880,23 @@ def test_native_brake_precedes_parsed_pedal_during_driver_steering(gearbox):
   test_mqb_full_engagement_brake_reverse_drive_actual_callers(
     gearbox, True, 0, False, True, early_brake=True,
     candidate=CAR.SEAT_ATECA_MK1 if gearbox == 'automatic' else CAR.VOLKSWAGEN_GOLF_MK7)
+
+
+@pytest.mark.parametrize('gearbox', ('automatic', 'manual', 'direct'))
+def test_card_receives_native_brake_withdrawal_before_the_pedal(gearbox):
+  # Route 00000029--0109c3f5c9 at 134.0 s: one Card cycle saw LONG withdrawn with no brake yet.
+  test_mqb_full_engagement_brake_reverse_drive_actual_callers(
+    gearbox, True, 0, False, True, early_brake=True, card_sees_native_first=True)
+
+
+def test_unexplained_native_withdrawal_still_faults():
+  test_mqb_full_engagement_brake_reverse_drive_actual_callers(
+    'direct', True, 0, False, True, early_brake=True, card_sees_native_first=True, brake_never_parsed=True)
+
+
+def test_early_native_withdrawal_never_retains_denied_steering():
+  test_mqb_full_engagement_brake_reverse_drive_actual_callers(
+    'direct', True, 0, False, True, early_brake=True, card_sees_native_first=True, native_loses_lateral=True)
 
 
 @pytest.mark.parametrize('gearbox', ('automatic', 'manual', 'direct'))
