@@ -13,6 +13,7 @@ import { GxNotice } from "./notice.js"
 import { GxDialog } from "./dialog.js"
 import { signalColor } from "./uniden-preview.js"
 import { GalaxySettingRow, switchRow } from "./galaxy-setting-row.js"
+import { sliderFill } from "./slider.js"
 import { showDraftChange } from "./save-feedback.js"
 import { snapTargets, snapMove, snapResize, snapThreshold } from "./layout-snap.js"
 import { downloadText } from "./download.js"
@@ -1028,6 +1029,7 @@ export const OnroadLayoutPage = {
         .map(target => ({ ...target, value: target.value - (target.axis === "x" ? shift : 0) }))
     },
     switchRow,
+    sliderFill,
     toggleSnap() {
       if (this.state.drag || this.state.layerDrag) return
       this.state.snapEnabled = !this.state.snapEnabled
@@ -1477,7 +1479,7 @@ export const OnroadLayoutPage = {
       showDraftChange()
     },
     setWidgetBarAutoHide(enabled) {
-      if (typeof enabled !== 'boolean' || this.state.profile !== 'compact' || !this.editable || this.projection || this.state.drag || this.state.layerDrag) return
+      if (typeof enabled !== 'boolean' || !["large", "compact"].includes(this.state.profile) || !this.editable || this.projection || this.state.drag || this.state.layerDrag) return
       const before = clone(this.state.draft)
       if (!enabled) this.state.draft.autoHideWidgetBar = false
       else delete this.state.draft.autoHideWidgetBar
