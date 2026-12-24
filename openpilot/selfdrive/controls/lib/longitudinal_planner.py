@@ -41,6 +41,7 @@ from openpilot.starpilot.longitudinal.downhill_coast import speed_error as downh
 from openpilot.starpilot.conditional_mode.ui_action import current_authority, fresh_service
 from openpilot.starpilot.longitudinal.throttle_gate import ModelThrottleGate
 from openpilot.starpilot.longitudinal.ioniq6_start import eligible as ioniq6_long_eligible
+from openpilot.starpilot.longitudinal.gap_easing import EasedLead, GapSample, owner_for as gap_easing_owner
 from openpilot.starpilot.longitudinal.lane_change_gap import LaneChangeGap, project as project_lane_gap
 from openpilot.starpilot.longitudinal.enhanced_stop import StopPlan
 from openpilot.starpilot.longitudinal.enhanced_stop_braking import distance_target, eligible as distance_braking_eligible, kona_eligible, model_approach_target
@@ -176,6 +177,7 @@ class LongitudinalPlanner:
     self.force_stop_distance_braking = distance_braking_eligible(CP)
     self.kona_distance_handoff = self.force_stop_distance_braking and kona_eligible(CP)
     self.lane_change_gap = LaneChangeGap()
+    self.gap_easing = gap_easing_owner(CP)
     self.lead_approach = LeadApproach(dt, CP.longitudinalActuatorDelay)
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
@@ -319,11 +321,19 @@ class LongitudinalPlanner:
     approach_follow = self.lead_approach.step(
       lead_approach_key, project_approach(sm, self.CP, sample_now_ns, lead_approach_key) if lead_approach_key is not None else None,
       base_follow, blocked=reset_state)
+    eased_follow = None
+    if self.gap_easing is not None:
+      eased_follow = self.gap_easing.step(GapSample(
+        getattr(sm, 'logMonoTime', {}).get('modelV2', 0), float(v_ego),
+        tuple(EasedLead(float(lead.dRel), float(lead.vLead), float(lead.aLeadK)) for lead in leads if lead.present),
+        blocked=bool(reset_state or not profile_eligible or force_decel or approach_follow is not None or
+                     sm['carState'].gasPressed or sm['carState'].brakePressed)), base_follow)
     gap_follow = self.lane_change_gap.step(
       lane_change_policy, project_lane_gap(sm, sample_now_ns) if lane_change_policy is not None else None,
-      base_follow=base_follow, long_active=bool(self.CP.openpilotLongitudinalControl and sm['carControl'].longActive and
-                                                not reset_state and sm['selfdriveState'].enabled and approach_follow is None))
-    follow = approach_follow if approach_follow is not None else gap_follow
+      base_follow=base_follow if eased_follow is None else eased_follow,
+      long_active=bool(self.CP.openpilotLongitudinalControl and sm['carControl'].longActive and
+                       not reset_state and sm['selfdriveState'].enabled and approach_follow is None))
+    follow = approach_follow if approach_follow is not None else gap_follow if gap_follow is not None else eased_follow
     selected_follow = follow if follow is not None else base_follow
     self.force_stop_plan = force_stop_provider(selected_follow) if force_stop_provider is not None else StopPlan()
     if (reset_state or not profile_eligible or self.force_stop_plan.model_ns != getattr(sm, 'logMonoTime', {}).get('modelV2') or
