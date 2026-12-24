@@ -45,7 +45,8 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
                                                                heartbeat_after_can=False, brake_in_reverse=False, startup_brake=False,
                                                                startup_pcm_refresh=False, forward_camera=False, esc_case=None, selector_case=None,
                                                                eps_after_esc=None, stacked_eps_pause=False, card_sees_native_first=False,
-                                                               native_loses_lateral=False, brake_never_parsed=False):
+                                                               native_loses_lateral=False, brake_never_parsed=False,
+                                                               health_precedes_withdrawal=False):
   pq = candidate == CAR.VOLKSWAGEN_SHARAN_MK2
   with ExitStack() as cleanup:
     cleanup.enter_context(OpenpilotPrefix())
@@ -438,7 +439,8 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
         gas=state.gasPressed, steering=state.steeringPressed, brake=state.brakePressed,
         allowed=bool(permission & 1), long_allowed=bool(permission & 2),
         native_request_lat=bool(request & 1), native_request_long=bool(request & 2),
-        panda_controls_allowed=native.get_controls_allowed(),
+        # Pandad reads health just before permission, so one sample can still say controls are allowed.
+        panda_controls_allowed=native.get_controls_allowed() or health_precedes_withdrawal and tick == 60,
         car_output_valid=not rushed_start or not 28 <= tick < 42,
         **({'car_state_message': card.pm.messages['carState'].as_builder(),
             'authority_message': card.pm.messages['starpilotCarState'].as_builder() if 'starpilotCarState' in card.pm.messages else None,
@@ -553,7 +555,8 @@ def test_mqb_full_engagement_brake_reverse_drive_actual_callers(gearbox, alpha, 
         elif log.OnroadEvent.EventName.controlsMismatch in sd.events.names:
           assert sd.mismatch_counter == 200 and not selfdrive.enabled and not command.latActive
           return
-        assert tick < 66, 'VW_UNEXPLAINED_WITHDRAWAL_NEVER_FAULTED'
+        # A stale health sample delays the counter only until the next 10 Hz panda read.
+        assert tick < (75 if health_precedes_withdrawal else 66), 'VW_UNEXPLAINED_WITHDRAWAL_NEVER_FAULTED'
       if brake_held_engagement and 22 <= tick < 29:
         assert state.standstill and state.brakePressed
         assert selfdrive.state == log.SelfdriveState.OpenpilotState.preEnabled
@@ -890,9 +893,19 @@ def test_card_receives_native_brake_withdrawal_before_the_pedal(gearbox):
     gearbox, True, 0, False, True, early_brake=True, card_sees_native_first=True)
 
 
-def test_unexplained_native_withdrawal_still_faults():
+@pytest.mark.parametrize('gearbox', ('automatic', 'manual', 'direct'))
+@pytest.mark.parametrize('card_first', (False, True))
+def test_brake_between_panda_health_and_permission_keeps_steering(gearbox, card_first):
+  # Route 0000002f--07120a69a8 segment 25 at 4.57 s: LONG withdrawn while the health read just before it still allowed controls.
   test_mqb_full_engagement_brake_reverse_drive_actual_callers(
-    'direct', True, 0, False, True, early_brake=True, card_sees_native_first=True, brake_never_parsed=True)
+    gearbox, True, 0, False, True, early_brake=True, card_sees_native_first=card_first, health_precedes_withdrawal=True)
+
+
+@pytest.mark.parametrize('health_first', (False, True))
+def test_unexplained_native_withdrawal_still_faults(health_first):
+  test_mqb_full_engagement_brake_reverse_drive_actual_callers(
+    'direct', True, 0, False, True, early_brake=True, card_sees_native_first=True, brake_never_parsed=True,
+    health_precedes_withdrawal=health_first)
 
 
 def test_early_native_withdrawal_never_retains_denied_steering():

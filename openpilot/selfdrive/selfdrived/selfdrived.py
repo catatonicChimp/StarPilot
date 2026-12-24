@@ -2348,6 +2348,8 @@ class SelfdriveD:
     # edge: honor LONG withdrawal while the existing native LAT grant stands.
     # Ioniq6 also checks the physical brake before its separately published host sample.
     # Retain only its already granted LAT; all proof, health and LONG withdrawal gates remain.
+    # MQB OP-long has the same read order. This covers only the cycle that drops LONG;
+    # the next health read feeds the ordinary mismatch counter if no brake explains it.
     # The exact vehicle policies and all proof/health checks above remain required.
     from openpilot.starpilot.car.tesla.aol import native_long_withdrawal_supported as tesla_long_withdrawal_supported
     return bool(ordinary_ford or honda_aol_qualified(self.CP, marked_only=True) or
@@ -2356,6 +2358,7 @@ class SelfdriveD:
                 early_native_long_withdrawal_supported(self.CP) or
                 preap_pedal or
                 toyota_longitudinal or
+                volkswagen_long_qualified(self.CP, marked_only=True) or
                 not native.pandaInventory[owners[0]].controlsAllowed and
                 not self.sm['pandaStates'][owners[0]].controlsAllowed)
 
