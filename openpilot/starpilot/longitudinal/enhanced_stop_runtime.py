@@ -18,6 +18,9 @@ from openpilot.starpilot.longitudinal.enhanced_stop import (
 from openpilot.starpilot.model_geometry import road_curvature, standstill_clear_horizon, standstill_release_speed
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.longitudinal.voacc import selected as voacc_selected
+from openpilot.starpilot.longitudinal.vision_departure import (
+  Sample as DepartureSample, VisionDeparture, supported as vision_departure_supported,
+)
 from openpilot.starpilot.longitudinal.stop_resume import StopResume
 from openpilot.starpilot.longitudinal.toyota_output_policy import corolla_eligible
 from openpilot.starpilot.longitudinal.enhanced_stop_braking import eligible as distance_braking_eligible, kona_eligible
@@ -33,6 +36,7 @@ DEPARTURE_MIN_SPEED = 0.3
 DEPARTURE_MIN_ACCEL = 0.15
 DEPARTURE_MIN_MODEL_ACCEL = 0.1
 DEPARTURE_CONFIRM_NS = 200_000_000
+ROLLING_RELEASE_MPS = 1.5
 
 
 def lead_departing(lead, model, car) -> bool:
@@ -112,8 +116,10 @@ class EnhancedStopRuntime:
     self.queue_blocked = False
     self.stopped_track = None
     self.vision_range = None
+    self.vision_departure = VisionDeparture()
 
   def reset(self):
+    self.vision_departure.reset()
     self.vision_stop.reset()
     self.vision_ranged_ns = 0
     self.resume.reset()
@@ -126,7 +132,23 @@ class EnhancedStopRuntime:
     self.stopped_track = None
     self.vision_range = None
 
-  def _takeoff_plan(self, car, model, takeoff_observed, takeoff_light, sign):
+  def _vision_departed(self, car, control, state, lead, stamp, sign) -> bool:
+    # Once really rolling, or when the driver takes over, the ordinary plan owns the launch.
+    if car.gasPressed or not (car.standstill or car.vEgo <= ROLLING_RELEASE_MPS):
+      self.vision_departure.reset()
+      return False
+    usable = bool(control.longActive and state.enabled and not car.brakePressed and
+                  not car.leftBlinker and not car.rightBlinker and lead.present and
+                  not lead.radar and lead.radarTrackId == -1)
+    # queue_blocked remembers a light that the detector dropped again when its own evidence went missing.
+    signal = bool(sign or self.queue_blocked or self.light.light_detected or self.light.committed)
+    return self.vision_departure.step(DepartureSample(
+      stamp, usable, float(lead.modelProb), float(lead.dRel), float(lead.yRel), float(lead.vLead), float(lead.aLeadK), signal))
+
+  def _takeoff_plan(self, car, model, takeoff_observed, takeoff_light, sign, vision_departed=False):
+    if vision_departed:
+      self.plan = replace(self.plan, takeoff_light_observed=True, takeoff_light=False, queue_creep=False, vision_departure=True)
+      return
     # A short stationary model horizon alone also sets the light hold in a queue.
     # Keep actual signal/sign observations latched across noisy stationary geometry.
     if car.standstill and (self.light.light_detected or self.light.committed or sign or self.policy.sign_confirmed or
@@ -267,7 +289,9 @@ class EnhancedStopRuntime:
           observed = self.vision_stop.observe_message(sm, now_ns=now_ns, now_boot_ns=now_boot_ns, drive_id=drive_id)
           sign = bool(observed and 0 <= now_ns - observed <= CONTROL_STOP_MAX_AGE_NS) or dashboard_stop_sign(
             sm, now_ns=now_ns, drive_id=drive_id)
-        self._takeoff_plan(car, model, takeoff_observed, takeoff_light, sign)
+        departed_vision = (takeoff_enabled and vision_departure_supported(cp) and
+                           self._vision_departed(car, control, state, lead, stamp, sign))
+        self._takeoff_plan(car, model, takeoff_observed, takeoff_light, sign, departed_vision)
         return self.plan
       # Model trajectories can oscillate around zero velocity at a predicted
       # stop. Invalid geometry cannot acquire a stop or prove that it is clear;

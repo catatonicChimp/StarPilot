@@ -54,6 +54,7 @@ class Frame:
   track_swap_tolerant: bool = False
   queue_creep: bool = False
   model_stop: bool = False
+  departure: bool = False
 
 
 def confident(lead, speed):
@@ -170,7 +171,9 @@ class LeadTakeoff:
     regular = (f.speed <= 1.5 and lead.speed >= .6 and lead.distance >= 6.3 and
                lead.acceleration >= -.2 and f.model_accel >= .08)
     floor = None
-    if close_ready or regular:
+    # Already confirmed over successive camera frames; do not start a second timer.
+    departing = (f.departure and lead.distance >= 3.5 and lead.speed - f.speed >= .25 and lead.acceleration >= -.2)
+    if close_ready or regular or departing:
       floor = .35
     elif creep_ready:
       floor = .18
@@ -251,9 +254,11 @@ def project(sm, cp, *, now_ns, drive_id, stop_plan, acceleration_max, mpc_accel,
                  float(car.vEgo), float(model.action.desiredAcceleration), float(mpc_accel), float(acceleration_max),
                  float(follow_seconds), leads, bool(blocked or not light_current or stop_plan.takeoff_light or
                                                   stop_plan.forcing or stop_plan.should_stop or conflict),
-                 maximum_breakaway=not odyssey_pedal(cp) and (getattr(cp, "carFingerprint", "") != TOYOTA.TOYOTA_HIGHLANDER_TSS2 or
-                                                                bool(getattr(cp, "flags", 0) & ToyotaFlags.HYBRID)),
+                 # A camera-only departure starts with a gentle roll until the driving model agrees to go.
+                 maximum_breakaway=not (stop_plan.vision_departure and model.action.shouldStop) and not odyssey_pedal(cp) and
+                                   (getattr(cp, "carFingerprint", "") != TOYOTA.TOYOTA_HIGHLANDER_TSS2 or
+                                    bool(getattr(cp, "flags", 0) & ToyotaFlags.HYBRID)),
                  track_swap_tolerant=corolla_eligible(cp), queue_creep=stop_plan.queue_creep,
-                 model_stop=bool(stop_plan.queue_creep and model.action.shouldStop))
+                 model_stop=bool(stop_plan.queue_creep and model.action.shouldStop), departure=stop_plan.vision_departure)
   except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, RuntimeError):
     return None
